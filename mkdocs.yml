@@ -1,0 +1,53 @@
+site_name: bblite
+site_description: Daemonless, 100% user-space burst buffering for HPC checkpoint I/O
+site_url: https://denisbertini.github.io/bblite-docs/
+repo_url: https://github.com/denisbertini/bblite
+edit_uri: https://github.com/denisbertini/bblite-docs/edit/main/docs/
+
+theme:
+  name: material
+  palette:
+    - scheme: default
+      primary: blue grey
+      accent: indigo
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - scheme: slate
+      primary: blue grey
+      accent: indigo
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.indexes
+    - content.code.copy
+    - toc.follow
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+
+extra_css:
+  - stylesheets/extra.css
+
+nav:
+  - Home: index.md
+  - Quick start: quickstart.md
+  - Semantics: semantics.md
+  - Configuration: configuration.md
+  - Failure model: failure-model.md
+  - Measurement: measurement.md
+  - MPI at HPC: hpc.md
+  - Validation gates: validation.md
+  - FAQ: faq.md

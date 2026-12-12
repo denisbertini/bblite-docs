@@ -1,0 +1,9 @@
+/* Opt-in identifier tables (wrapped in <div class="param-names">):
+   keep identifier columns on one line so long names (sdf_stagger,
+   grid_global_offset, ...) are never clipped — the description column
+   absorbs the remaining width. */
+.param-names table th:first-child,
+.param-names table td:first-child,
+.param-names table td:nth-child(2) {
+  white-space: nowrap;
+}
