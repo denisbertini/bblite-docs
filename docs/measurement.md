@@ -76,7 +76,7 @@ bbstage's `bbstage-docs` uses for its engine parameters.
 `bytes_published` counts full-image publishes (a re-publish counts its
 full size) — it is store *traffic*, not checkpoint *volume*; the
 difference tells you how much churn a shrinking/append-heavy pattern
-costs. For the paper-grade experiment (per-checkpoint app-time
+costs. For the money experiment (per-checkpoint app-time
 distributions under injected contention, arms direct / page-cache /
 bblite), the instrument is `bench/jitter.sh` + these stats.
 

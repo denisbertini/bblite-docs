@@ -96,8 +96,7 @@ is no per-read routing to get wrong.
 Scope, honest as always: whole-file eager fetch serves the **declared
 restart** case. An analysis job that opens 100 GB to read 512 bytes must
 not trigger a fetch — keep it out of `BBLITE_FETCH_PATTERN` (threshold
-promotion for partial reads is a roadmap item). Predictive readahead is
-deliberately *not* shipped — see the [FAQ](faq.md).
+promotion for partial reads is a roadmap item).
 
 ## What is deliberately *not* promised
 

@@ -55,11 +55,12 @@ the compiler floor below what site toolchains (RHEL8-generation gcc 8/9)
 provide.
 
 **Why sparse part-files and not (offset,len) record logs for multi-writer?**
-Measured: ROMIO-style writers can bypass the PLT. A record format would
-be corrupted by those writes; a real fd at real offsets is
-interception-independent (any path — libc, versioned libc, aio — lands
-correctly). Records would also force read-modify machinery for the
-app-visible file view; parts give read-your-writes for free.
+A real fd at real offsets is interception-independent: every write path —
+plain libc, versioned libc, async I/O — lands correctly without being
+hooked. A record format would be corrupted by any write that arrives
+through a path it cannot see. Records would also force read-modify
+machinery for the app-visible file view; parts give read-your-writes for
+free.
 
 **Why exit code 70 when the store is dead?**
 Because the alternative — exiting 0 with un-published checkpoints — lets
@@ -95,26 +96,3 @@ There is an unrelated R package called `bblite` (Tableau log reader). The
 systems name is qualified in writing as *"bblite: daemonless user-space
 burst buffering"*; renaming is on the pre-publication checklist
 (decision in `docs/ROADMAP.md` §8).
-
-**Does the read side prefetch? A Markov chain would be impressive.**
-It would also be the most-rejected idea in storage research for this
-exact domain (MAD2/MAD3, CoCache, the whole adaptive-readahead family).
-Three concrete reasons, not aesthetics: (1) restart reads are a
-*declaration* — the app knows it wants the whole file, and
-`BBLITE_FETCH_PATTERN` states with certainty what a model would infer
-with error; (2) under MPI-IO the offsets you observe are ROMIO/OMPIO
-aggregation internals, not the application's logical order — the
-predictor models the wrong program; (3) we measured that significant
-parts of the data path bypass the PLT, so even the training trace is
-incomplete. And a mispredict is not free here: it burns the staging
-capacity that undrained writes own first. What we do ship is the honest
-alternative: declarative eager fetch, roadmap threshold-promotion for
-partial reads, and (cluster day) a read-trace recorder so prediction can
-be judged on real traces with a hit-rate curve instead of shipped on
-hopes.
-
-**Where is the paper?**
-Two-track, in `docs/ROADMAP.md` §7: the bbstage engine is publication-
-ready on shipped + measured evidence; bblite deposits an arXiv tech
-report when the money experiment lands, and targets a main systems
-conference when multi-node shared files (v2) graduate from prototype.

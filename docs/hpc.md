@@ -76,11 +76,10 @@ two engines do differently, from an observer preload:
   succeeds, routes *all* MPI-IO data through direct fds; those opens
   match bblite's staging pattern and are staged buffered, so the direct
   path stays inside the system instead of silently around it.
-- **ROMIO's** data path may bypass the PLT for some calls. Harmless for
-  the same reason `mmap` on a staged fd is harmless — the fd-inode
-  design. (It is also why multi-writer mode uses sparse part-files
-  rather than record logs: a record format *would* be corrupted by a
-  bypassing writer.)
+- **ROMIO** may call the kernel directly for some of its data path.
+  Harmless for the same reason `mmap` on a staged fd is harmless: bblite
+  routes *file descriptors*, not function calls, so every operation
+  lands on the right file no matter which code path issued it.
 
 The one engine behavior with a real question mark is **aggregation**: an
 aggregator rank writes a *peer's* byte ranges through its own descriptor,
