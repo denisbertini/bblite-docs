@@ -90,9 +90,3 @@ much exposure you are carrying between commits.
 Yes: `make && make test` needs only a C++ compiler; the MPI gates skip
 themselves when `mpicc` is absent. bblite's own CI runs the full matrix
 on vanilla MPICH.
-
-**Is the name taken?**
-There is an unrelated R package called `bblite` (Tableau log reader). The
-systems name is qualified in writing as *"bblite: daemonless user-space
-burst buffering"*; renaming is on the pre-publication checklist
-(decision in `docs/ROADMAP.md` §8).
