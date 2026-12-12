@@ -11,15 +11,25 @@ the baseline the speedup experiment must beat — it's one of the three
 arms of [bench/jitter.sh](https://github.com/denisbertini/bblite/blob/main/bench/jitter.sh),
 honestly.
 
-**How is this different from UnifyFS / IOFive / vendor burst buffers?**
-Same basic trick, and they're often faster. The catch with all of them:
-an administrator must install background programs on every node (often
-kernel modules, plus per-job setup). bblite's deal: **nothing to
-install** — one ordinary user, one preload — plus a written, tested
-answer to "when is my checkpoint safe", which most of them leave vague.
-If your site already runs the big systems well, you may not need this.
-If you can't install them (no root, containers, locked-down clouds, or
-simply no admin bandwidth), you can.
+**How is this different from GekkoFS / UnifyFS / IOFive / vendor burst buffers?**
+Two fundamental differences, not a matter of degree. **(1) Temporary vs.
+durable.** GekkoFS (the RAM-based one) is a *temporary* filesystem:
+files are sharded across the RAM of all your job's nodes, absurdly fast
+for intermediate data — and deleted when the job ends. That's by design
+and perfect for scratch data; but a checkpoint must outlive the job, so
+you'd still write it to Lustre yourself. bblite is the opposite animal:
+a *relay* whose only job is delivering your real checkpoint files to
+your real shared filesystem, whole, with tested rules for when they're
+safe. **(2) What your admins must install.** GekkoFS needs background
+programs on every node launched by a per-job setup script; UnifyFS and
+IOFive need daemons and deployment; vendor boxes need hardware and
+kernel clients. bblite needs one `LD_PRELOAD` line as an ordinary user,
+works in containers, and answers "when is my checkpoint safe?" with a
+tested document instead of a shrug. Are the big ones faster? For the
+right job, yes — GekkoFS across-node RAM speed beats any per-node
+buffer. Use them when you can install them and your data is disposable.
+bblite is for when the checkpoints stall your run *and* installing
+cluster-wide machinery isn't happening.
 
 **Why advertise "no daemons" so loudly?**
 Because that's the scarce thing. Lustre and GPFS clients are kernel

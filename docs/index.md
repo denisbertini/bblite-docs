@@ -77,21 +77,40 @@ campaign and say so. The cluster day that turns "designed to be faster"
 into "measured to be faster" is scheduled, not run. See [what is
 tested](validation.md).
 
-## What makes it different from the big burst-buffer systems
+## How this differs from the big burst-buffer systems
 
-Systems like UnifyFS, IOFive, or vendor boxes do the same basic trick
-and often do it faster. The catch is always the same: they need an
-administrator — background programs on every node, kernel modules, job
-setup scripts. bblite deliberately trades some peak bandwidth for
-needing **none of that**: one ordinary user, one environment setup, one
-`.so` file, works inside containers. Plus it comes with the written,
-tested promise above ("when is my checkpoint safe"), which most of them
-leave vague. If your site already runs UnifyFS happily, you may not need
-this; if you can't install that, you can.
+People usually ask "which is fastest?" — the more useful question is
+**"where do my files end up, and what does my site have to install to
+get them there?"** Because the big systems are genuinely different
+animals:
 
-One last honesty note: this "no-daemon + tested-safety-promise"
-combination is *our claim* to novelty (2025 survey of the field), and we
-re-check it before publishing anything.
+|  | what you must install | where your files end up |
+|---|---|---|
+| **GekkoFS** (and BeeOND) | background programs on every node, started by a per-job setup script | **nowhere — they are temporary by design.** Your files live in the RAM of the whole job (or node NVMe), blazing fast, and are **destroyed when the job ends**. Made for giant *intermediate* data; your final checkpoint still has to be written to Lustre by you, as always |
+| **UnifyFS, IOFive** | per-node daemons + job setup (and their own I/O conventions for the smart features) | on Lustre if you use their checkpoint mechanisms — but you deploy the whole machinery, cluster-wide, to get there |
+| **Vendor boxes** (DDN IME, IBM, Cray/Dell NMP) | admin-installed hardware or kernel clients | on a *second fast filesystem* that behaves like Lustre — a real system to buy, wire, and administer |
+| **bblite** | **nothing** — one `LD_PRELOAD` line, ordinary user | **your own Lustre folder**, files complete-or-absent, with the safety points written down and tested |
+
+Read the middle column once more: the fundamental split is not speed,
+it's **temporary vs. durable**. A RAM filesystem like GekkoFS is the
+right tool when the pain is *scratch data your job churns through and
+throws away* — nothing persists anything, and that's the feature. But a
+checkpoint exists precisely to outlive the job, and getting it safely
+onto the shared filesystem is the whole product. That's the category
+bblite occupies — the relay, not the playground.
+
+And the honest caveats: the big systems are faster where they shine
+(GekkoFS reads and writes intermediate data at RAM speed *across nodes*,
+which per-node bblite cannot and does not claim). If your site already
+runs them well, use them. bblite is for the very common other case:
+**checkpoints stall your run, and installing a cluster-wide system isn't
+on the table** — no root, containers, locked-down kernels, or simply no
+two-year approval process.
+
+One last honesty note: this "no-daemon + tested-safety-promise +
+relay-to-your-own-filesystem" combination is *our claim* to novelty
+(2025 survey of the field), and we re-check it before publishing
+anything.
 
 ## The two siblings
 
