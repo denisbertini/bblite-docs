@@ -60,11 +60,13 @@ the drain-target abstraction (roadmap v3) lands it on XRootD/eos and S3.
 
 ## Status
 
-v0.1: correctness-gated, CI on every push (gcc + clang, smoke + MPI
-gates), not yet benchmarked on a production filesystem — the envelope
+v0.1: correctness-gated, CI on every push (gcc + clang; smoke + MPI
+gates under both MPI-IO engines, ROMIO and OMPIO), not yet benchmarked
+on a production filesystem — the envelope
 numbers on this site come from the companion bbstage campaign and are
 marked as such until re-measured. Shared multi-rank checkpoint files work
-single-node via log mode; multi-node is the next milestone.
+single-node via log mode; multi-node is the next milestone. Published
+checkpoints can be read at RAM speed via [node-local snapshots](semantics.md#read-snapshots-fetching-restarts-into-the-buffer-bblite_fetch1).
 [Validation gates](validation.md) lists exactly what is proven where.
 
 - Repo: <https://github.com/denisbertini/bblite>

@@ -75,6 +75,29 @@ merge-owner election over a shared channel; that is the open roadmap
 item, and the [validation page](validation.md) marks exactly which
 claim is proven where.
 
+## Read snapshots: fetching restarts into the buffer (`BBLITE_FETCH=1`)
+
+The same copy machinery, run in reverse: the first process on a node to
+open a fetch-pattern file for reading copies it from the store into the
+staging tier once (O_EXCL election, `tmp → fdatasync → atomic rename`),
+and **every rank on that node reads the local copy** at RAM speed. The
+app's fd *is* the snapshot fd — reads, `fstat`, `dup` are native, there
+is no per-read routing to get wrong.
+
+| question | answer |
+|---|---|
+| what exactly do I see? | the store contents at **fetch time**, atomically complete — the store only ever holds published generations (atomic rename), so a snapshot can never catch a torn checkpoint |
+| for how long? | immutable for the job on that node; a **write, `unlink`, or `rename`** of the path through bblite invalidates the local copy, and the next read refetches the new generation |
+| multi-node? | each node fetches independently — no coordination, because reads of immutable data share no state. Freshness is per node: fetch after any commit point that made the generation visible |
+| what if the fetch fails? | **the read never fails because of the cache**: election lost, copy error, tier at watermark — all fall back to reading the store, counted in `fetch_fallbacks`. This is the deliberate mirror of the write-side doctrine (writes die loud, reads degrade silently) |
+| capacity? | snapshots live only under `.bblite-snap`, so LRU eviction can never touch undrained writes; at the watermark, snapshots are evicted **before** a checkpoint open ever pauses. Durability outranks speed |
+
+Scope, honest as always: whole-file eager fetch serves the **declared
+restart** case. An analysis job that opens 100 GB to read 512 bytes must
+not trigger a fetch — keep it out of `BBLITE_FETCH_PATTERN` (threshold
+promotion for partial reads is a roadmap item). Predictive readahead is
+deliberately *not* shipped — see the [FAQ](faq.md).
+
 ## What is deliberately *not* promised
 
 - reads by *other* processes of a not-yet-drained file (see the rule);

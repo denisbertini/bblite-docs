@@ -46,9 +46,21 @@ publish its checkpoints must not exit 0.
 ## What "perm_failed" costs you
 
 Nothing silently: the counters in `BBLITE_STATS` carry `perm_failed`,
-`drain_failures` (attempts), `watermark_waits`, `commit_barriers` —
+`drain_failures` (attempts), `watermark_waits`, `commit_barriers`, and on
+the read side `fetches` / `fetch_fallbacks` / `snapshots_evicted` —
 failure state is visible to post-run tooling, not just to whoever
 scrolls stderr.
+
+## The read side: never fail because of the cache
+
+The write side dies loudly (exit 70) because un-published checkpoints
+are a **data-loss** risk. The read side has no such risk — the store
+already holds everything — so its doctrine inverts: **every fetch
+problem degrades to a direct store read**, counted in `fetch_fallbacks`,
+job exits 0. A broken snapshot namespace, a watermark starve-out, a
+winner whose process crashed mid-copy: the application sees correct
+bytes and, at worst, lost speed. Gated by smoke 19–20 (blocked snapshot
+tier and watermark-zero fallback).
 
 ## Residual risks (honest list)
 

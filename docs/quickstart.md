@@ -6,7 +6,7 @@
 git clone https://github.com/denisbertini/bblite
 cd bblite
 make            # libbblite.so — gcc or clang, deps: libc, pthread, libdl
-make test       # POSIX semantics suite (17 tests)
+make test       # POSIX semantics suite (20 tests)
 NP=4 make test-mpi   # MPI gates (needs mpicc/mpirun; skips when absent)
 ```
 
@@ -63,7 +63,9 @@ export BBLITE_STATS=/tmp/store/bblite-stats   # per-rank JSON at exit
 ```json
 {"pid": 12345, "enabled": 1, "files_staged": 6, "files_published": 6,
  "bytes_published": 402653184, "drain_failures": 0, "perm_failed": 0,
- "watermark_waits": 0, "commit_barriers": 1}
+ "watermark_waits": 0, "commit_barriers": 1, "fetches": 1,
+ "bytes_fetched": 402653184, "fetch_hits": 5, "fetch_fallbacks": 0,
+ "snapshots_evicted": 0}
 ```
 
 `watermark_waits` > 0 means you ran at the envelope edge; `perm_failed`

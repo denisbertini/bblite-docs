@@ -7,7 +7,7 @@ a reason — never skipped silently.*
 
 ## The gate families (run on every push, gcc + clang)
 
-### POSIX semantics smoke — 17 tests (`test/smoke.sh`)
+### POSIX semantics smoke — 20 tests (`test/smoke.sh`)
 
 spill + staging reclaim at exit · stdio path · fsync durability barrier ·
 checkpoint-slot reuse · pattern passthrough · ten-checkpoint cadence
@@ -15,7 +15,10 @@ soak · `BBLITE=0` zero-change · **split-publish regression** · shrink
 re-publish · sparse grow · **rename chains a→b→c** · unlink-no-resurrect
 · stats counters exact · **hard store failure → exit 70, loud** ·
 **transient store failure → self-heal** · log-mode merge (single
-process) · store-probe mechanics.
+process) · **fetch snapshots** (exact bytes, one fetch per generation,
+invalidation, no resurrection of deleted files) · **fetch fallback doctrine**
+(broken cache never fails a read) · **watermark priority** (snapshots yield
+to undrained writes).
 
 ### MPI gates (`test/run_mpi.sh`, np=2 and np=4)
 
@@ -24,6 +27,7 @@ process) · store-probe mechanics.
 | `mpigate` | every rank checkpoints via **plain POSIX** *and* via **MPI-IO**; after ONE `MPI_Barrier`, every rank byte-exact-verifies every rank's files from the store |
 | `sharedgate` | N ranks write disjoint 4 MiB ranges of **one shared file**; barrier-commit; full byte-exact verify — same-node |
 | `sharedgate` in log mode | the same shared-file assertion through **per-writer sparse parts + extent-overlay merge** |
+| `fetchgate` | publish → barrier → all ranks **read through node-local snapshots** byte-exactly (two generations: rewrite must REFETCH, never serve the stale snapshot); stats additionally assert the **fetch economy**: exactly one store copy per generation per node |
 
 Every gate additionally carries a **staged-traffic proof**: the run's
 `BBLITE_STATS` must show `files_staged > 0`. Byte-exact output alone
@@ -51,6 +55,7 @@ Intel MPI (ROMIO lineage) and Open MPI 5.0.11 with OMPIO MCA variants
 | single-process POSIX/stdio staging semantics | **gated** (smoke) |
 | per-rank files with MPI-IO + ROMIO, barrier visibility | **gated** (mpigate: Intel MPI local, MPICH/ROMIO CI) |
 | per-rank files with MPI-IO under **OMPIO** (Open MPI ≥ 5, no ROMIO) | **gated** (mpigate + sharedgate ± log mode: Open MPI 5.0.11 local incl. MCA variants, Open MPI CI job) |
+| restart reads through **node-local snapshots** | **gated** (fetchgate: 2 generations byte-exact + fetch economy from stats, ROMIO+OMPIO np=2/4) — fetch is per-node independent by design, so multi-node needs no new protocol; cluster-scale verification still pending |
 | shared file, same node | **gated** (sharedgate ± log mode) |
 | shared file, multi-node | **open** — v2 cluster item; log mode is single-node complete by design and says so everywhere |
 | ROMIO hint matrix (aggregation on/off, sieving, direct driver), HDF5 drivers, pnetCDF, ADIOS2 BP5 | **open** — v1 exit gate, needs the production MPI/filesystem |
