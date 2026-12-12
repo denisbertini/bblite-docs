@@ -1,82 +1,106 @@
 # bblite
 
-**A burst buffer that needs no administrator. Your checkpoints land in a
-folder on the compute node's own hardware, then copy themselves to the
-shared filesystem in the background while your physics keeps running.**
-One `LD_PRELOAD`. No root, no daemons, no changes to your code.
+**Checkpoints that don't freeze your simulation.** bblite catches your
+checkpoint files, parks them on the compute node's own fast disk, and
+lets your physics continue — while the files are copied to Lustre in the
+background, at a speed the network can actually handle.
 
-When your simulation writes a checkpoint, bblite catches the file, saves
-it to a fast local folder you choose (the node's own disk, or RAM with a
-set budget), and copies it to Lustre slowly and steadily in the
-background. Your solver finishes writing at local speed and moves on.
-bblite also states *exactly* when each file is complete and visible to
-whom — that promise is written down and tested. It works under any I/O
-library: ADIOS2, HDF5, MPI-IO/ROMIO, openPMD, plain C/Fortran writes.
+One setup line (`LD_PRELOAD`), no code changes, nothing for the admins
+to install.
+
+## What you get
+
+- Your writers finish at local speed instead of waiting on Lustre.
+- No surprise multi-minute freezes in the middle of your run (that's the
+  Linux kernel dumping its cache — bblite replaces that chaos with a
+  steady background stream).
+- A checkpoint appears on Lustre **complete, or not at all**. Never a
+  half file.
+- When the storage is truly dead, your job **stops loudly** instead of
+  pretending the checkpoint was saved.
+- Restart reads get faster too: each node copies a restart file once and
+  everyone on that node reads the local copy.
+
+## Try it in one minute
 
 ```bash
+make
 export BBLITE=1
-export BBLITE_STORE=/lustre/rz/alice/simout
-export BBLITE_STAGING_DIR=/tmp/bblite    # the node's own disk (or RAM + BBLITE_STAGE_MAX_BYTES)
-export BBLITE_PATTERN='chkpt* checkpoint*'
-LD_PRELOAD=/path/to/libbblite.so mpirun -np 400 ./solver inputs
+export BBLITE_STORE=/lustre/user/runs          # where checkpoints normally go
+export BBLITE_STAGING_DIR=/tmp/bblite          # a folder on the node's own disk
+export BBLITE_PATTERN='chkpt*'                 # which files are checkpoints
+LD_PRELOAD=/abs/path/libbblite.so mpirun -np 256 ./solver
 ```
 
-Files that do not match your pattern are untouched. Unset `BBLITE` and
-everything runs exactly as before.
+Files that don't match your pattern are completely untouched. Unset
+`BBLITE` and everything behaves exactly like before.
 
-## Why this exists
+## How it works — five steps
 
-When hundreds of nodes checkpoint at once onto a busy Lustre, the
-congestion stalls every node at the next barrier, and you pay for idle
-CPUs and GPUs. Commercial burst buffers fix this, but they install
-privileged software on every node. Linux's own write cache almost gives
-you the same protection for free — but the kernel chooses *when* to dump
-the cache, usually at the worst moment, and it never tells you it is
-about to. bblite is the part the kernel cache lacks: a buffer with a
-size you can compute (`copy_speed × time_between_checkpoints ≥
-checkpoint_size`), warning signs you can see, and a clear statement of
-when your data is safe.
+1. Your code writes `chkpt_042` as always. bblite quietly redirects the
+   bytes into `/tmp/bblite` (your node's own disk — fast).
+2. Your code closes the file and moves on. From its point of view the
+   checkpoint is done.
+3. In the background, bblite copies the file to Lustre — slowly, evenly,
+   a few files at a time.
+4. When the copy finishes, bblite renames it into place in one step. To
+   the rest of the world the file simply pops into existence, whole.
+5. If Lustre can't be reached after many tries, the job dies with exit
+   code 70 and one clear message: use the previous checkpoint. It never
+   lets a lost checkpoint look like a success.
 
-## What makes it different (literature/systems check, 2025)
+## Is it safe? The three questions that matter
 
-| | UnifyFS | IOFive | BBView | **bblite** |
-|---|---|---|---|---|
-| background daemons on every node / job setup scripts | yes | yes | yes | **none** |
-| runs as an ordinary user, inside containers | partly | partly | no | **yes** |
-| local save + background copy with paced traffic | yes | yes | only "file closed" | **yes** |
-| explicit "when is my checkpoint safe" points (fsync / barrier / exit) | partly | weak | only "file closed" | **all three, tested** |
-| motivated by avoiding kernel modules, not only bandwidth | ✗ | ✗ | ✗ | **✓** |
+- **"I just wrote a checkpoint — is it saved?"** Not while it sits in
+  the local buffer. `fsync` (or your MPI barrier with `BBLITE_MPI_SYNC=1`,
+  or the process exiting) is the moment it becomes really saved. See
+  [when your data is safe](semantics.md).
+- **"Can another node read my checkpoint too early?"** Yes, if you let
+  it. One rule: read a node's checkpoint only after that node has
+  `fsync`'d it, exited, or passed the sync barrier. Normal checkpoint
+  codes already have that barrier.
+- **"What if a node dies?"** Files still sitting in that node's buffer
+  are lost — the same thing that happens with the kernel's cache and
+  with every burst-buffer product. That's what the `fsync` moment is
+  for.
 
-The motivation matters: Lustre and GPFS clients are kernel modules —
-fragile across kernel updates, and they do not fit in unprivileged
-containers. bblite assumes a world where the checkpoint path needs
-**nothing inside the kernel**. Today it writes to any filesystem you can
-mount; the roadmap adds direct writes to object stores (XRootD/eos, S3)
-with no mount at all.
+## What works, what doesn't yet — no fine print
 
-## Two siblings, one idea
+Works and is machine-tested: single-process and per-rank checkpoint
+files, files shared by ranks on one node, restart reads, both MPI
+libraries (ROMIO and Open MPI's OMPIO), gcc and clang, on every push.
 
-- **[bbstage](https://github.com/denisbertini/ADIOS2)** — the same
-  save-locally-copy-later design *inside* ADIOS2 (it writes exactly the
-  BP5 format, since it is the ADIOS2 engine itself). Use it when you
-  control the I/O library.
-- **bblite** — the same idea *below* everything, at the C-library level,
-  for the codes you cannot recompile: FLASH, EPOCH, anything writing
-  through MPI-IO or HDF5.
+Not yet: many ranks sharing one file **across nodes**, and — the big
+one — **nobody has measured the speedup on a real production Lustre
+yet.** All speed numbers on this site come from the companion bbstage
+campaign and say so. The cluster day that turns "designed to be faster"
+into "measured to be faster" is scheduled, not run. See [what is
+tested](validation.md).
 
-Never run both under each other — that just copies files twice.
+## What makes it different from the big burst-buffer systems
 
-## Status
+Systems like UnifyFS, IOFive, or vendor boxes do the same basic trick
+and often do it faster. The catch is always the same: they need an
+administrator — background programs on every node, kernel modules, job
+setup scripts. bblite deliberately trades some peak bandwidth for
+needing **none of that**: one ordinary user, one environment setup, one
+`.so` file, works inside containers. Plus it comes with the written,
+tested promise above ("when is my checkpoint safe"), which most of them
+leave vague. If your site already runs UnifyFS happily, you may not need
+this; if you can't install that, you can.
 
-Version 0.1: correctness-tested, with automated tests on every code push
-(gcc + clang; the MPI tests run under both MPI-IO engines, ROMIO and
-OMPIO). It has **not been benchmarked on a production filesystem yet** —
-the speed numbers on this site come from the companion bbstage campaign
-on a reference Lustre system and are labeled as such everywhere. Many
-ranks sharing one checkpoint file work on a single node; across nodes it
-is the next milestone. Published checkpoints can be read at local-buffer
-speed via [node-local snapshots](semantics.md#read-snapshots-fetching-restarts-into-the-buffer-bblite_fetch1).
-The [tests page](validation.md) lists exactly what is proven and where.
+One last honesty note: this "no-daemon + tested-safety-promise"
+combination is *our claim* to novelty (2025 survey of the field), and we
+re-check it before publishing anything.
+
+## The two siblings
+
+- **[bbstage](https://github.com/denisbertini/ADIOS2)**: the same idea
+  built *inside* ADIOS2, for codes that can adopt ADIOS2/openPMD.
+- **bblite** (this tool): the same idea *underneath* everything else, for
+  the codes you cannot recompile — FLASH, EPOCH, HDF5, raw Fortran I/O.
+
+Use one, never both at once.
 
 - Repo: <https://github.com/denisbertini/bblite>
 - Roadmap: `docs/ROADMAP.md` in the repo

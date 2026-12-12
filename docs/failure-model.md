@@ -1,108 +1,77 @@
-# What happens when things break
+# When things go wrong
 
-One rule covers everything below: **a failed checkpoint is a loud,
-visible-to-the-scheduler fact — never a quietly missing or stale file.**
-Every mechanism exists to make that impossible, and each one has a test.
+One rule decides every case below: **if a checkpoint didn't make it to
+the shared filesystem, everybody finds out — schedulers, scripts, you.
+A run that lost data never reports success.** Every case here has a
+test.
 
-## From hiccup to hard failure
+## The two outcomes, in plain words
 
-```
-filesystem blip          repeated failures           retries exhausted
-      │                         │                          │
-      ▼                         ▼                          ▼
-copy attempt fails    retry with growing pause    PERMANENT + LOUD:
-(EACCES, EIO,        200 ms → 3.2 s, limited      "FINAL FAILURE draining …"
- timeout)            number of tries               the file stays in the
-                     (blips heal by themselves)    buffer; every later
-                                                   safety point keeps
-                                                   reporting the failure
-```
+**A hiccup** (Lustre blips for a few seconds, a failover): bblite
+retries the copy with growing pauses, the run never notices, every
+checkpoint lands. This is the normal case.
 
-## What each safety point does when a file is permanently unsavable
+**A real failure** (Lustre stays dead): after limited retries a file is
+declared unsavable — loudly, in your logs, and at the next safety
+point:
 
-| safety point | what happens |
+| where you are | what happens |
 |---|---|
-| `fsync` / `fdatasync` | returns an error (`errno = EIO`) — the writer finds out immediately |
-| `MPI_Barrier` / `MPI_File_close` / `MPI_Finalize` (with `BBLITE_MPI_SYNC=1`) | the run **stops on the spot with exit code 70**: continuing past a barrier whose bytes never landed would hand your peers — or the next restart — silently stale data |
-| process exit | the job **exits 70** with `FATAL: exiting with checkpoints NOT published — restart from the PREVIOUS checkpoint, NOT from these files` |
-| `bblite_commit_all()` | returns an error and lets your code decide |
+| you called `fsync` | it returns an error, right there, your code decides |
+| you're in an MPI barrier (`BBLITE_MPI_SYNC=1`) | the job stops immediately with **exit code 70** — letting the run continue past a barrier whose data never landed would let peers and the next restart run on stale files |
+| the job is exiting | **exit code 70** with the message: *restart from the PREVIOUS checkpoint, NOT from these files* |
+| you use the C API (`bblite_commit_all`) | it returns an error and your code decides |
 
-### Why exactly exit code 70
+## Why exit code 70 (and why you should care)
 
 When a program ends, the one number it hands back is all that survives:
-screen output scrolls away, and batch scripts, Slurm and workflow
-engines see only **0 = finished honestly, non-zero = something went
-wrong**. That number is the entire failure signal.
+screens scroll away, but Slurm, your batch script and your workflow
+engine read that number. **0 = all good, anything else = something went
+wrong.**
 
-- **70 is the traditional "unrecoverable internal failure" code** (named
-  `EX_SOFTWARE` in the old BSD convention, which reserves 64–78 for
-  structured failure kinds). Any non-zero number stops a script; 70
-  additionally says *what kind* of failure: infrastructure, not physics.
-- **No physics solver uses 70 for its own errors.** A job that dies with
-  70 was stopped by its I/O layer — you know who to blame without
-  reading a single log line.
-- **Exiting 0 here would be a lie with a long tail.** Slurm would call
-  the job COMPLETED and start every dependent restart job; a `set -e`
-  script would move to the next stage; the restart would run on a
-  checkpoint that is stale or missing — and notice hours later. 70
-  breaks that chain automatically at every link.
+- 70 is the traditional Unix number for "unrecoverable failure inside
+  the machinery". Any non-zero stops your scripts; 70 additionally
+  says *what kind*: the plumbing, not your physics.
+- No physics solver uses 70 for its own errors. A job that died with 70
+  was stopped by its I/O layer — you know who to blame before opening a
+  log.
+- **Why not just exit 0?** Because that would be a lie with consequences
+  hours later: Slurm marks the job COMPLETED, starts the dependent
+  restart jobs, and your next run works for hours on a checkpoint that
+  is stale or missing before it notices. Exit 70 stops the chain at
+  every link, automatically, even if nobody reads the screens.
 
-A run that could not save its checkpoints must never report success.
-The printed line ("restart from the PREVIOUS checkpoint") plus the
-number turn a lost checkpoint into a loud, machine-visible stop — the
-one failure a checkpointing system is not allowed to hide.
+## Every failure case, one by one
 
-## Failure cases, one by one
-
-| what happens | bblite's behavior | who finds out |
+| what happens | what you'll see | what to do |
 |---|---|---|
-| shared filesystem blips (failover, network hiccup) | the retries absorb it; checkpoints all land | nobody (or you, with `BBLITE_VERBOSE=1`) |
-| shared filesystem dead until the job ends | limited retries, then `FINAL FAILURE` per file, exit 70 | the scheduler, the logs, and `perm_failed` in the stats file |
-| filesystem dies *during* a copy | the file on the shared filesystem is still the previous complete version (files appear complete-or-not-at-all); only temp junk left behind | future readers: they can never see a half file |
-| the **node** dies mid-run | files still waiting in the local buffer are lost — same as the kernel cache and every burst buffer; restarts use the last saved checkpoint. How much exposure you carry = how far behind the copy is, which `BBLITE_STATS` reports | you (documented, and measured) |
-| you reuse a checkpoint slot while the filesystem is down | loud WARNING that the previous version is being dropped (a rotating slot plus a dead filesystem cannot keep both) | stderr |
-| your code `fork()`s a child | the child does no staging at all — pure pass-through (its buffer threads don't exist) | nothing needed |
-| bblite misconfigured (`BBLITE=1` but store/buffer/pattern missing) | prints one line, turns itself off, your program runs normally | stderr |
+| Lustre blips (seconds) | nothing at all | nothing; it healed itself (visible with `BBLITE_VERBOSE=1` or in the stats file) |
+| Lustre dead all the way to job end | `FINAL FAILURE` per file, exit 70 | restart from the previous checkpoint; the lost files are listed in the stats (`perm_failed`) |
+| Lustre dies while one file is half-copied | nothing — the old complete version is still what everyone sees; only temp junk sits around | nothing; it's swept at the next save |
+| the compute node dies | checkpoints still buffered there are lost (like the kernel's cache) | restart from the last complete checkpoint on Lustre; check how far behind the copies were (`BBLITE_STATS` timestamps) |
+| you overwrite a checkpoint slot while Lustre is down | a loud WARNING: the previous version is dropped (a rotating slot plus a dead filesystem can't keep both) | fix the filesystem; consider more checkpoint slots |
+| you misconfigure bblite (switch on but no store/pattern) | one line on stderr, then bblite switches itself off and your run goes direct, as if bblite weren't there | fix the env vars |
+| your code `fork()`s | the child writes directly, no staging (no buffer machinery exists there) | usually nothing needed |
 
-## Every failure leaves a number, not just a complaint
+## The read side has the opposite rule
 
-The stats file (`BBLITE_STATS`) counts everything: `perm_failed`
-(checkpoints lost), `drain_failures` (copy attempts that failed),
-`watermark_waits` (times a new checkpoint had to wait for the buffer),
-`capacity_passthroughs` (checkpoints that skipped a full buffer),
-`commit_barriers`, and on the read side `fetches` / `fetch_fallbacks` /
-`snapshots_evicted`. Post-run tooling sees the health of the run, not
-just whoever was watching the screen.
+Writes fail loudly because an unsaved checkpoint is **lost data**.
+Reads have no such risk — the file is always still on Lustre — so on
+the read side every local-copy problem just turns into a normal slow
+read from Lustre. Your job may lose speed. It can never lose a read
+because of bblite.
 
-## The read side: a read never fails because of the cache
+## What can still hurt you (honest list)
 
-Writes fail loudly (exit 70) because a checkpoint that never landed is
-**data loss**. Reads have no such risk — the shared filesystem still
-holds everything — so the rule flips: **every local-copy problem turns
-into a normal read from the shared filesystem**, counted in
-`fetch_fallbacks`, job exits 0. Broken snapshot folder, buffer full, the
-copying process crashed: your program sees correct bytes and, worst
-case, lost speed. (Covered by two smoke tests: blocked snapshot folder,
-and zero-room-for-snapshots fallback.)
-
-## What is still genuinely risky (honest list)
-
-- **A buffer that fills up** cannot crash or OOM-kill your job. A new
-  checkpoint waits briefly for the background copy; if the buffer stays
-  full, that checkpoint is simply written straight to the shared
-  filesystem — slower, correct, counted. The old behavior ("wait, then
-  let the buffer grow anyway") was withdrawn: on a RAM buffer that path
-  ends in a failed write or a killed job — that is how RAM-only burst
-  buffers die. What remains genuinely risky: a file **already open**
-  that keeps growing past the buffer's free space gets a real ENOSPC
-  error, passed to your code unchanged (swallowing it would silently
-  lose the data already in the buffer), plus one loud warning naming
-  the fixes. With a RAM buffer, `BBLITE_STAGE_MAX_BYTES` makes the safe
-  path trigger first.
-- **A completely hung filesystem at job exit** hits a 1-hour cap: you
-  get a loud timeout + failure, not an eternal hang.
-- Writing a staged file's **final path** with `mmap`/`splice`/`sendfile`
-  before the background copy lands bypasses bblite entirely (unlikely:
-  that path doesn't hold your live bytes yet). A warning is planned;
-  until then, the cross-node rule already forbids being there that
-  early.
+- **A file you keep writing that grows past the free buffer space.** New
+  checkpoints already avoid this by bypassing a full buffer, but a file
+  *already open* has no such escape hatch: it gets a real
+  "no space left" error, which your code sees unchanged (bblite
+  swallowing it would silently corrupt your checkpoint — so it doesn't).
+  With a RAM buffer, set `BBLITE_STAGE_MAX_BYTES` so the safe bypass
+  triggers first.
+- **A totally hung filesystem at job exit**: you wait at most one hour,
+  then get the loud failure, not an eternal hang.
+- **Deliberately bypassing bblite** (writing the final Lustre path with
+  `mmap` before the copy lands) — you're outside the system then, and
+  the read rule already told you not to be there.

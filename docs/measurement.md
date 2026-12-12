@@ -1,69 +1,84 @@
-# Numbers, and how to get yours
+# Numbers & sizing
 
-bblite's rule about numbers: **every speed on this page was measured
-somewhere, the machine where it was measured is named, and nobody
-presents another site's numbers as yours.**
+Two questions live on this page: **how fast are things, really?** and
+**how do I size my buffer?** One ground rule first: every number below
+was measured on a *specific reference machine*, and is labeled as such.
+Your cluster will differ — `BBLITE_PROBE=1` measures yours in seconds.
 
-!!! warning "Reference values, not your values"
-    The speeds below were measured during the companion
-    [bbstage](https://denisbertini.github.io/bbstage-docs/) campaign on a
-    2026 Lustre system (8 nodes, 64 ranks, 5 GiB checkpoints). Treat them
-    as the *shape* to expect on a modern Lustre. `BBLITE_PROBE=1`
-    measures **your** filesystem in a few seconds; the real speedup
-    experiment (repo roadmap) re-establishes everything per site.
+!!! note "Reference numbers, not your numbers"
+    The reference speeds come from the companion
+    [bbstage](https://denisbertini.github.io/bbstage-docs/) campaign: a
+    2026 Lustre system, 8 nodes, 64 ranks, 5 GiB checkpoints. Believe the
+    *shape* (what's fast, what's slow, what doesn't scale), measure the
+    values on your own machine.
 
-## Four measured facts that shaped the design
+## What the hardware actually does (reference system)
 
-| fact (reference system) | value | why it matters |
-|---|---|---|
-| saving into RAM (kernel cache / tmpfs) | ~20+ GiB/s | the local buffer must never be the bottleneck — RAM clears that easily |
-| one plain copy stream to Lustre | ~0.43 GiB/s, **regardless of how hard you push** | this is a per-client/per-server limit, not congestion — so you go *wider* (more parallel copies), never *deeper* |
-| normal buffered write vs `dd oflag=direct` | ~25× difference | a classic sizing trap: a direct-I/O single-stream test measures a *floor*, not the speed your application actually gets. Size your buffer with buffered numbers |
-| an NVMe's cache runs out | 1.4–2.1 GiB/s briefly → ~0.35 GiB/s afterwards (cheap client NVMe, after a few GiB) | why a RAM buffer is the fast option and an NVMe buffer must be paced: a checkpoint landing in the slow zone is *worse* than going straight to Lustre |
+- **Writing into RAM: ~20+ GiB/s.** Absurdly fast. The buffer should be
+  RAM-backed whenever it's safely affordable.
+- **One plain copy to Lustre: ~0.43 GiB/s — no matter how hard you
+  push.** This is a per-stream limit of the filesystem itself, not
+  congestion. You don't fix it by pushing harder on one file; you fix it
+  by copying **several files at once**. Four streams got ~4× on the
+  reference system. This single fact is why bblite copies with several
+  threads, not one queue.
+- **A local NVMe drive is fast only until its built-in cache fills:
+  ~2 GiB/s for the first few gigabytes, then ~0.35 GiB/s** — Lustre
+  speed, arriving mid-write at exactly the wrong moment. So a big NVMe
+  buffer is safe and good, but it must be paced (bblite does) and
+  measured (the probe does), never treated like RAM.
+- **A gotcha when you benchmark yourself:** a single-stream direct-I/O
+  test (like `dd oflag=direct`) measures a *floor*, ~25× below what
+  normal buffered writes get. Size your buffer with normal-write
+  numbers, or you'll install a ten-times-too-small buffer.
 
-## How big does the buffer need to be?
+## Sizing, in two lines
 
 ```
-copy_capacity × Δt  ≥  C        ship everything you write, between checkpoints
-S ≥ (1 + h) · C                 buffer size with headroom h for copy pauses
-copy_capacity ≈ threads × per_stream_speed    (until the filesystem says stop)
+buffer size        ≥ 1.5 × (checkpoint bytes per node)
+threads × speed × checkpoint_interval  ≥ checkpoint bytes per node
 ```
 
-`Δt` = your checkpoint interval, `C` = checkpoint size per node. Then:
+Line 1: the buffer holds the current checkpoint plus what's still being
+copied out, with slack. Line 2: the background copies must be able to
+empty the buffer within one checkpoint interval, or backlog grows every
+checkpoint and eventually overflows.
 
-- per stream per interval you ship `C / threads` — with 4 streams at the
-  reference 0.43 GiB/s that is about 5 GiB per 300 s interval;
-- the **watermark** is where degradation becomes visible: at the limit a
-  new checkpoint briefly waits for the background copy (counted in
-  `watermark_waits`); if the buffer stays full, new checkpoints go
-  straight to the shared filesystem (counted in
-  `capacity_passthroughs`) — never a failed write, never an OOM, never
-  silent loss;
-- beyond that limit (filesystem slower than the model): the buffer stays
-  full and checkpoints keep bypassing it. Your job runs at the
-  no-bblite speed — the speedup disappears, the data does not. That is
-  your signal: more streams (if the probe says width still helps), a
-  bigger buffer, or checkpoint less often.
+Worked example, reference numbers: 2 GiB checkpoints every 300 s. Four
+streams × 0.43 GiB/s = 1.7 GiB/s → 510 GiB shipped per interval ≥ 2 GiB
+needed. Comfortable. A single stream would *just* work at 0.43 GiB/s →
+129 GiB — fine until one blip eats the margin. Buffer: ≥ 3 GiB.
 
-## The probe: measure instead of guessing
+## And when it's not enough?
 
-`BBLITE_PROBE=1` measures once per node at startup:
+Nothing crashes. In order: new checkpoints wait for the copier (brief,
+counted as `watermark_waits`) → if the buffer stays full, new
+checkpoints skip it and go straight to Lustre (counted as
+`capacity_passthroughs`) → your run keeps going at exactly the speed it
+had without bblite. **The designed failure of a too-small buffer is a
+slow run, never a broken one.** Signals to act on: more threads (only
+if the probe says your Lustre still scales with them), bigger buffer, or
+checkpoint less often.
+
+## The probe: two minutes, your machine, real numbers
+
+`BBLITE_PROBE=1` (one process per node, at startup) writes one test
+stream to your store, then four, and prints:
 
 ```
 bblite[12345]: probe: 1-stream 412 MiB/s, 4-stream 1580 MiB/s (x3.8
                scaling) -> drain lanes=4
 ```
 
-It writes one stream to your store (each file finished with a real
-`fsync`), then four at once. The ratio tells you how much your
-filesystem actually gains from parallelism, and bblite sizes its copy
-threads to match. The probe files are hidden temp files, deleted after.
-This replaces a guessed tuning constant with a measurement — the same
-discipline the bbstage pages use.
+Four streams gave 3.8× here — so your Lustre scales, use 4 threads. If a
+site's probe showed x1.1, more threads would be pointless and the buffer
+needs to be bigger instead. Test files are hidden temp files, deleted
+afterwards. This replaces "copy someone's tuning constant" with "measure
+your box".
 
 ## The stats file: every decision, countable
 
-`BBLITE_STATS=/prefix` writes `/prefix.<pid>.json` per process at exit:
+`BBLITE_STATS=/prefix` writes one JSON per process at exit:
 
 ```json
 {"pid": 12345, "enabled": 1, "files_staged": 6, "files_published": 6,
@@ -73,19 +88,24 @@ discipline the bbstage pages use.
  "snapshots_evicted": 0, "capacity_passthroughs": 0}
 ```
 
-`bytes_published` counts everything sent to the store (re-writing a slot
-counts in full) — it is store *traffic*, not checkpoint *volume*; the
-difference tells you what an append-heavy pattern costs you. The real
-speedup experiment — checkpoint time distributions with vs without
-bblite under injected filesystem contention — runs with
-`bench/jitter.sh` plus exactly these counters.
+| key | plain meaning |
+|---|---|
+| `files_staged` / `files_published` | how many files entered the buffer / made it to Lustre |
+| `bytes_published` | total traffic sent to Lustre (a re-written slot counts again — the gap vs your checkpoint volume is your re-write tax) |
+| `drain_failures` / `perm_failed` | copy attempts that failed / files declared unsavable (>0 ⇒ the run exited 70) |
+| `watermark_waits` | how often a new checkpoint had to wait for the copier |
+| `capacity_passthroughs` | checkpoints that skipped a full buffer and went direct |
+| `commit_barriers` | how often a safety point (barrier/exit) did real work |
+| `fetches` / `bytes_fetched` / `fetch_hits` | restart files copied locally / bytes / local-cache hits |
+| `fetch_fallbacks` | restart reads that went to Lustre because the local copy wasn't possible (speed lost, nothing else) |
+| `snapshots_evicted` | old restart snapshots deleted to make room |
 
-## Your run's health at a glance
+## Is my run healthy? (look here first)
 
 | what you see | what it means | what to do |
 |---|---|---|
-| `watermark_waits` ≈ 0 all run | the sizing has headroom | nothing |
-| watermark waits growing late in the run | the copy can't keep up over one interval | more streams (if the probe agrees), or a longer checkpoint interval |
-| `capacity_passthroughs` > 0 | buffer stayed full; some checkpoints went straight to the store | bigger or faster buffer, more streams, longer interval — a *slow* run is the designed outcome here, not a broken one |
-| `drain_failures` > 0 but `perm_failed` = 0 | the filesystem had blips; retries healed them | compare timestamps with cluster load |
-| `files_published` ≫ `files_staged` | lots of re-writing of the same file | rotate checkpoint slots instead of overwriting one |
+| waits and passthroughs all zero | everything fits; you're in the comfortable regime | nothing |
+| `watermark_waits` growing late in the run | copying can't keep up with one interval | more threads (if probe agrees) or longer interval |
+| `capacity_passthroughs` > 0 | buffer stayed full; some checkpoints went direct | bigger/faster buffer — remember: slow is the designed outcome, not broken |
+| `drain_failures` > 0, `perm_failed` = 0 | the filesystem blipped and retries healed it | compare timestamps with cluster load, then relax |
+| `files_published` ≫ `files_staged` | you keep re-writing the same file | rotate checkpoint slots instead of overwriting one |

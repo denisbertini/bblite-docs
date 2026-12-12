@@ -1,107 +1,78 @@
 # FAQ
 
-## Positioning
+**Why not just let Linux cache the writes?**
+It does cache them — in RAM, at RAM speed — and then the kernel picks
+*when* to dump that RAM onto the network, which lands as a multi-second
+freeze on some unlucky later write, and on all your nodes at once when
+they all checkpoint at the same time. bblite is that same trick with a
+driver who knows what a checkpoint is: steady predictable traffic, a
+size you can compute, warnings you can count. The kernel cache is also
+the baseline the speedup experiment must beat — it's one of the three
+arms of [bench/jitter.sh](https://github.com/denisbertini/bblite/blob/main/bench/jitter.sh),
+honestly.
 
-**Why not just let the Linux kernel cache do this?**
-It absorbs at ~20 GiB/s (measured) — and then the kernel chooses *when*
-to dump that cache onto the network, usually landing the stall on some
-later, unrelated write, and never warning you. bblite uses a buffer it
-owns and copies out on a schedule it controls: same absorbing speed, but
-the size you need is arithmetic you can do, the pressure warnings are
-counted (`watermark_waits`), and the shared filesystem sees a steady
-stream instead of bursts. The kernel cache is also the baseline the
-speedup experiment
-([bench/jitter.sh](https://github.com/denisbertini/bblite/blob/main/bench/jitter.sh))
-must beat on bad-customer tails — it is honestly listed as one of the
-experiment's three arms.
+**How is this different from UnifyFS / IOFive / vendor burst buffers?**
+Same basic trick, and they're often faster. The catch with all of them:
+an administrator must install background programs on every node (often
+kernel modules, plus per-job setup). bblite's deal: **nothing to
+install** — one ordinary user, one preload — plus a written, tested
+answer to "when is my checkpoint safe", which most of them leave vague.
+If your site already runs the big systems well, you may not need this.
+If you can't install them (no root, containers, locked-down clouds, or
+simply no admin bandwidth), you can.
 
-**How is this different from UnifyFS / IOFive / BBView?**
-Same family, different trade. Those systems are fast and proven; they
-run background programs on every node, with job-setup scripts (or a
-special mount). bblite's trade is: **no background programs, no setup
-scripts, no privileges** (it deploys inside a container on a cluster you
-don't administer), explicit tested safety points (`fsync` / barrier /
-exit), and copy destinations that are heading to plain network object
-stores. Where the claim gets thin — raw bandwidth at extreme node counts
-— the established systems are the experts; bblite competes on "installs
-as an ordinary user" plus "a promise you can test", and says so.
+**Why advertise "no daemons" so loudly?**
+Because that's the scarce thing. Lustre and GPFS clients are kernel
+modules: they break on kernel updates and don't work in unprivileged
+containers. Every competing design pays the admin a tax somewhere. The
+one thing that has never needed site cooperation is a preload library —
+and as kernels get locked down tighter (very visible in AI-cloud
+setups), that's becoming the *only* thing.
 
-**Why lead with "daemonless"?**
-Because the operational argument, not the bandwidth argument, is what
-this field lacks. Lustre/GPFS clients are kernel modules (fragile across
-kernel updates, hostile to containers); background-program fleets need
-schedulers, setup scripts and site cooperation. "One environment setup +
-one `.so` file, works as an ordinary user" is a different kind of
-deployable — and in the current era of locked-down kernels (in AI clouds
-especially) it is the one that fits.
+**What's the relationship to bbstage?**
+Same architecture, two floors of the building. bbstage lives *inside*
+ADIOS2 (best when you can adopt ADIOS2/openPMD; it writes exact BP5
+because it is the writer). bblite lives *underneath* everything, at the
+C-library level, for codes you cannot recompile. Both at once = double
+copying; pick one.
 
-**Why a separate project from the bbstage ADIOS2 engine?**
-Different layer, different users. bbstage serves codes that can adopt
-ADIOS2 (it works inside the engine, no syscall tricks, byte-exact BP5).
-bblite serves the 20-year-old codes you cannot recompile — same idea
-(save locally, copy out paced, files appear complete-or-not-at-all,
-explicit safety points), applied at the C-library level, paying for that
-generality with the file-semantics fine print (the table on
-[Semantics](semantics.md)).
+**Why C++?**
+Because bblite has to pose as the C library (the symbols it intercepts
+are C), and its users compile Fortran, C, and Python. The core is
+C++17, one source file, linking only libc and pthreads — no dependencies
+to fight your site's modules stack. Go can't honestly do `LD_PRELOAD`
+(its runtime claims the threads); Rust would be the serious alternative
+but buys nothing here: every real bug so far was about *sequences of
+events* (a re-write zeroing an old checkpoint, a deleted file retrying
+forever), and type systems don't type those away. And gcc 8 on RHEL8
+exists everywhere; a pinned Rust toolchain is a support ticket.
 
-## Technical choices
+**Why "each rank writes its own piece file" for shared files instead of a journal of (offset, length) records?**
+Because a real file at real offsets works with *every* possible write
+mechanism — normal writes, versioned libraries, async I/O — without
+intercepting the writes themselves. A journal format gets corrupted by
+any write that sneaks past it. And pieces let every rank read back its
+own bytes immediately, for free.
 
-**Why C++ and not something newer?**
-The core is C++17 in one translation unit, linking only
-libc/pthread/libdl — with C at the boundary because bblite pretends to
-be the C library (C symbols, C ABI), and its users range over Fortran,
-C, and Python. Go cannot honestly be `LD_PRELOAD`ed (its runtime wants
-the threads); Rust is the only serious alternative and stays on the
-maybe-list — but every real bug found so far was a bug about *program
-state* (a re-publish zeroing a checkpoint prefix, a discarded old
-version retrying forever), and no type system types those away. Also:
-gcc exists everywhere; a pinned Rust toolchain is a support ticket. And
-C++20 specifically would buy this codebase nothing while raising the
-compiler requirement past what site toolchains (RHEL8-era gcc 8/9)
-provide.
+**Why does the exit code matter?**
+Because it's the only failure signal your scheduler and scripts can
+read. Long answer on the [failure
+model](failure-model.md#why-exit-code-70-and-why-you-should-care) page —
+in short: exiting 0 after losing checkpoints would let Slurm launch your
+restart jobs onto missing data; 70 stops the whole chain instead.
 
-**Why "each writer gets a sparse piece of the file" and not an (offset,
-length) log for multi-writer files?**
-Because a real file descriptor at real offsets works with *every* write
-path — plain libc, versioned libc, async I/O — without intercepting the
-writes themselves. A log format would be corrupted by any write arriving
-through a path the log can't see. A log would also force read-and-merge
-machinery just to let ranks read the file back; the piece-files give
-read-your-own-writes for free.
+**Why `LD_PRELOAD` and not a nicer hook (HDF5 VOL, ADIOS engine, MPI profiler)?**
+All three exist, and each covers one library. A fleet of legacy codes
+needs something that covers everything — HDF5, MPI-IO, raw writes,
+Python — with no rebuilds. One file does it. (Where it helps, the MPI
+interception inside is done the professional PMPI way anyway.)
 
-**Why exit code 70 when the store is dead?**
-The exit number is the only failure signal that survives your scrolling
-screens — schedulers, workflow engines and `set -e` scripts see nothing
-else. Exit 0 with un-saved checkpoints would be a lie with a long tail:
-Slurm fires the dependent restart jobs, the workflow advances, and the
-restart runs for hours on stale or missing data before noticing. 70 is
-the traditional "unrecoverable infrastructure failure" code
-(`EX_SOFTWARE`, from the BSD `sysexits.h` convention), and no solver
-uses it for its own errors — so a job that dies with 70 was stopped by
-its I/O layer, visibly and at every downstream link. Runs that prefer to
-keep computing on older restart points can use `bblite_commit_all()`
-and decide themselves.
+**What happens on a node crash?**
+Files still in that node's buffer are lost — same as the kernel cache,
+same as every burst buffer product. Your exposure is exactly "since the
+last safety moment" (`fsync` / barrier / exit), and the stats file's
+copy lag tells you how big that window has been running.
 
-**Why `LD_PRELOAD` instead of an HDF5 VOL connector / an ADIOS engine /
-an MPI profiling library?**
-All three are real options — and all are narrower, which is bad for a
-fleet of legacy codes: VOL needs HDF5 rebuilt, engines need code
-changes, and the MPI profiling path needs the app to link MPI
-dynamically anyway. `LD_PRELOAD` covers the whole stack (HDF5, MPI-IO,
-raw writes, Python) with one file. Inside that file, the MPI
-interception *is* done the professional way (PMPI-style, detected at
-runtime, no headers needed) where it helps.
-
-## Operations
-
-**What happens if a node crashes?**
-Checkpoints still sitting in that node's buffer are lost — exactly like
-the kernel's write cache and every burst-buffer system. `fsync` (or a
-barrier with `BBLITE_MPI_SYNC=1`) is the safety line: before it you can
-lose at most the current checkpoint, and the copy lag in `BBLITE_STATS`
-tells you how much exposure you are carrying between safety points.
-
-**Can I use it on a laptop / CI / CI without MPI?**
-Yes: `make && make test` needs only a C++ compiler; the MPI tests skip
-themselves when `mpicc` is missing. bblite's own CI runs the full matrix
-on vanilla MPICH.
+**Does it work without MPI? On a laptop?**
+Yes and yes — the MPI tests skip themselves. `make && make test` runs
+the whole correctness suite with nothing but a compiler.

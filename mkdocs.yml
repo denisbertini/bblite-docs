@@ -44,10 +44,10 @@ extra_css:
 nav:
   - Home: index.md
   - Quick start: quickstart.md
-  - Semantics: semantics.md
-  - Configuration: configuration.md
-  - Failure model: failure-model.md
-  - Measurement: measurement.md
-  - MPI at HPC: hpc.md
-  - Validation gates: validation.md
+  - When is my data safe?: semantics.md
+  - Settings: configuration.md
+  - When things go wrong: failure-model.md
+  - Numbers & sizing: measurement.md
+  - MPI & batch jobs: hpc.md
+  - What is tested: validation.md
   - FAQ: faq.md

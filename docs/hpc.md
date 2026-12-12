@@ -1,13 +1,12 @@
-# MPI at HPC
+# MPI & batch jobs
 
-bblite was built for the batch world: `mpirun`/`srun`, containers,
-per-node buffer folders, MPI-IO everywhere. This page is how it behaves
-there.
+How bblite behaves in the real batch world: `srun`/`mpirun`, containers,
+and the two MPI file-I/O implementations.
 
-## Getting the settings to every rank
+## Getting the settings to every rank (the #1 setup mistake)
 
-bblite is loaded with `LD_PRELOAD`; the launcher must carry it and the
-`BBLITE_*` variables to every rank. The standard way on each system:
+`LD_PRELOAD` and the `BBLITE_*` variables must reach **every rank**, not
+just the login node. The standard one-liner per system:
 
 === "Slurm"
 
@@ -30,89 +29,84 @@ bblite is loaded with `LD_PRELOAD`; the launcher must carry it and the
     mpirun -genv LD_PRELOAD /abs/libbblite.so ./solver
     ```
 
-Check once per site with `BBLITE_VERBOSE=1`: every rank prints its
-settings at startup, and a rank that got a partial setup tells you
-exactly what the launcher dropped.
+**Check once per site**, with `BBLITE_VERBOSE=1`: every rank prints its
+settings at startup. A rank printing `disabled` is a rank the launcher
+stripped — you'll see exactly which variable got dropped.
 
-## Safety points in MPI
+Also note: the preload path must be **absolute** (`/abs/path/...`, not
+`./...`) — remote ranks resolve relative paths against their own
+directories.
 
-With `BBLITE_MPI_SYNC=1`:
+## The barrier you already have, now with guarantees
 
-- `MPI_File_close` → this rank's bytes are on the shared filesystem;
-- `MPI_Barrier` → **every** rank's bytes are visible on the shared
-  filesystem;
-- `MPI_Finalize` / process exit → saved no matter what.
+Checkpoint codes always do: write → `MPI_Barrier` → "restart is
+possible from here". With `BBLITE_MPI_SYNC=1` that sentence becomes
+true:
 
-The pattern every production checkpoint code already has — write →
-`MPI_Barrier` → restart is now possible — becomes a real guarantee with
-zero code changes. Internally the barrier is two waits (finish my copies,
-then wait for everyone else's): on a healthy filesystem it costs about
-one checkpoint's copy time, once per checkpoint.
-
-!!! tip "Which ranks pay that cost"
-    Every rank copies out its own files; the second wait is for the
-    slowest. If only a few ranks write (aggregator-style codes), the
-    barrier is nearly free. If all ranks write gigabyte files, budget one
-    copy round per interval — the same bytes a direct write costs you,
-    minus the stalls.
-
-## MPI-IO engines: ROMIO and OMPIO (tested, not assumed)
-
-The test matrix (see [Validation](validation.md)) runs real MPI-IO paths
-under **both engine families** — MPICH/ROMIO (what Intel MPI uses) in one
-CI job, Open MPI's **OMPIO** in another. The second one matters for the
-future: **Open MPI 5 removed ROMIO; OMPIO is the only MPI-IO in Open MPI
-≥ 5 and in the coming 6.x.** bblite needed no adaptation, because it
-intercepts *below* the engine, at the plain-POSIX level — verified
-byte-exact under OMPIO 5.0.11 at np=2/4, including its tunable data-path
-variants (aggregator count, cycle buffer, overwrite mode). What the two
-engines do differently, from direct measurement:
-
-- **OMPIO** writes shared files per rank with `writev` and coordinates
-  with `fcntl` locks on the file descriptor. bblite intercepts neither —
-  correctly: the descriptor OMPIO holds *is* the buffer file, so its
-  writes land in the buffer like anyone else's, and its locks lock the
-  file where the data actually is.
-- **ROMIO** tests the filesystem with an `O_DIRECT` open and, when that
-  succeeds, sends *all* MPI-IO data through direct descriptors; bblite
-  recognizes those opens, buffers them the normal way, so the direct
-  path stays inside the system instead of silently going around it.
-- **ROMIO** also calls the kernel directly for parts of its data path.
-  Harmless, for the same reason `mmap` on a buffered descriptor is
-  harmless: bblite routes *file descriptors*, not function calls — every
-  operation lands on the right file no matter which code path issued it.
-
-The one engine behavior with an open question is **aggregation**: an
-aggregator rank can write a *peer's* byte ranges through its own
-descriptor, so those bytes end up in the aggregator's node buffer. On one
-node that's invisible (one buffer per node); the multi-node merge design
-has to handle it — an open item, tracked in the roadmap.
-
-## Many ranks writing one file (`BBLITE_LOGMODE=1`)
-
-Each rank writes its own piece; pieces merge at the barrier
-([Semantics](semantics.md)). Tested on one node at np=2/4; multi-node
-shared files are the open roadmap item — until that lands, keep
-multi-node shared dumps on the direct path (name per rank, or narrow
-`BBLITE_PATTERN` so they don't match).
-
-## Your I/O library — what to expect
-
-| stack | behaviour under bblite |
+| call | guarantee when it returns |
 |---|---|
-| ADIOS2 BP5 | per-rank files, plain writes — buffered per rank, saved at exit/barrier; with the [bbstage engine](https://denisbertini.github.io/bbstage-docs/) the buffering lives inside ADIOS2 instead (pick one, never both) |
-| HDF5, POSIX VFD | one file per dump → log mode if several ranks write it |
-| HDF5, MPI_IO VFD | MPI-IO engine case above (ROMIO or OMPIO, both tested) |
-| pnetCDF | MPI-IO engine case above |
-| openPMD (ADIOS2 backend) | BP5 case |
-| plain C/Fortran writes (`pwrite`) | the primary case, works as-is |
+| `MPI_File_close` | this rank's bytes are on the shared filesystem |
+| `MPI_Barrier` | **everyone's** bytes are on the shared filesystem |
+| `MPI_Finalize` (and process exit) | everything saved, period |
+
+What it costs: the barrier internally waits for the slowest rank's
+background copies — roughly one checkpoint's copy time, once per
+checkpoint. The same bytes a direct write costs you, minus the stalls.
+If only a few ranks write (aggregator-style codes), it's nearly free.
+
+## Shared checkpoint files across ranks
+
+Many ranks, one file: per-rank pieces merged at the barrier — works on
+one node ([details](semantics.md)), tested. Across nodes: still open
+roadmap work, so until then keep multi-node shared dumps out of your
+pattern (per-rank names) and they go direct, untouched.
+
+## Which I/O library are you on?
+
+| your stack | what to expect |
+|---|---|
+| plain C/Fortran writes | the primary case — works as-is |
+| HDF5 (single-writer) | one file per dump, buffered; use log mode if several ranks write it |
+| HDF5 via MPI-IO, pnetCDF | MPI-IO case — works under both engines (tested) |
+| ADIOS2 / openPMD | per-rank files, buffered per rank. (If you can switch to the [bbstage engine](https://denisbertini.github.io/bbstage-docs/), it does the buffering inside ADIOS2 instead — pick one, never both.) |
 
 ## Containers
 
-Everything needs no privileges: `LD_PRELOAD`, temp files, renames,
-`fsync` on your own files. No host mounts needed: the buffer can be any
-folder the container can write (`/dev/shm` is already inside every
-container; a disk buffer just needs a writable path like `/tmp`), and
-the store mount is whatever the job already had. That is the whole
-operating premise: run the entire checkpoint path with no more authority
-than an ordinary user.
+Everything runs as an ordinary user: no special mounts, no privileges.
+The buffer just needs a folder the container can write (`/dev/shm`
+exists in every container; a disk buffer needs a writable `/tmp` or
+similar), and the store is whatever the job already mounts.
+
+---
+
+## For the curious: how the two MPI-IO engines behave
+
+(You do not need this section to run bblite correctly; it's here because
+"does it really work under MPI-IO?" deserves receipts.)
+
+There are two MPI-IO implementations in the wild. bblite is tested under
+**both**, in CI, byte-exact — and needed zero changes for either, because
+it sits *below* them, intercepting plain file operations that both
+engines ultimately make.
+
+- **ROMIO** (MPICH, Intel MPI, and Open MPI ≤ 4): before writing, it
+  probes the filesystem with a "skip-the-cache" (`O_DIRECT`) open and,
+  if that works, routes all MPI-IO data that way. bblite recognizes
+  those opens and buffers them normally — the early version passed them
+  through and MPI-IO silently escaped staging; that bug is what made the
+  staging-proof test mandatory. ROMIO also sometimes calls the kernel
+  directly, skipping the usual library entry points; harmless here,
+  because bblite tracks *file handles*, not function calls — however a
+  write arrives, it lands in the right file.
+- **OMPIO** (Open MPI ≥ 5 — ROMIO was removed there, so this is the
+  future): writes shared files per rank with `writev` and coordinates
+  with `fcntl` file locks. bblite intercepts neither, correctly: the
+  file handle OMPIO holds *is* the buffer file, so its writes land
+  there like everyone else's and its locks lock the file where the data
+  actually is. Verified under Open MPI 5.0.11 including its tunables
+  (aggregator count, cycle buffer, overwrite mode).
+- The one engine behavior with an open question is **aggregation**: an
+  aggregator rank writing a *peer's* bytes through its own handle parks
+  those bytes in the aggregator's node buffer. Invisible on one node;
+  the multi-node merge must learn to account for it — tracked on the
+  roadmap.

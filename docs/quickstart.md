@@ -1,51 +1,45 @@
 # Quick start
 
-## Build
+## 1. Build
 
 ```bash
 git clone https://github.com/denisbertini/bblite
 cd bblite
-make            # libbblite.so — gcc or clang, needs only libc/pthread/libdl
-make test       # correctness suite (21 tests)
-NP=4 make test-mpi   # MPI tests (needs mpicc/mpirun; skips itself if absent)
+make                 # one file: libbblite.so (gcc or clang; MPI not needed)
+make test            # the correctness suite (21 tests, runs in a minute)
+NP=4 make test-mpi   # optional MPI tests (skips itself if mpicc is absent)
 ```
 
-## Wrap an application
+## 2. Wrap your run
+
+Three settings tell bblite what to do; the preload turns it on:
 
 ```bash
 export BBLITE=1
-export BBLITE_STORE=/lustre/rz/alice/simout      # only files under this folder are handled
-export BBLITE_STAGING_DIR=/tmp/bblite-buffer     # buffer folder on the node's own disk (RAM works with a budget)
-export BBLITE_PATTERN='chkpt* checkpoint*'       # filename patterns = "these are checkpoints"
+export BBLITE_STORE=/lustre/rz/alice/simout   # where checkpoints normally go
+export BBLITE_STAGING_DIR=/tmp/bblite-buffer  # buffer folder on the node's own disk
+export BBLITE_PATTERN='chkpt* checkpoint*'    # which files are checkpoints
 LD_PRELOAD=/abs/path/to/libbblite.so mpirun -np 400 ./solver inputs
 ```
 
-Three conditions must all hold for a file to be buffered: it lives under
-`BBLITE_STORE`, its filename matches `BBLITE_PATTERN`, and `BBLITE=1`.
-Everything else — library code, config files, your home directory — is
-untouched, byte for byte.
-
-The buffer should hold roughly
-`checkpoint_bytes / copy_speed × time_between_checkpoints` of in-flight
-data. If it fills up anyway: nothing breaks and nothing hangs — new
-checkpoints wait briefly, then get written straight to the shared
-filesystem (slower, correct, visible in the stats). On a RAM buffer also
-set `BBLITE_STAGE_MAX_BYTES`: RAM bytes count against your job's memory
-limit.
+A file is buffered only if **all three** match: it lives under the store
+folder, its name matches your pattern, and `BBLITE=1`. Everything else —
+libraries, configs, home directories — is byte-for-byte untouched.
 
 ### Slurm
 
 ```bash
 #SBATCH --export=ALL,BBLITE=1,BBLITE_STORE=/pfs/simout,BBLITE_STAGING_DIR=/tmp/bblite-buffer,BBLITE_PATTERN='chkpt*'
-srun --multi-prog ...   # or wrap: prl ./solver
+srun ./solver      # srun passes the environment through by default
 ```
-(`srun` passes the environment through by default; check with
-`BBLITE_VERBOSE=1` — every rank prints its settings at startup, and a
-rank with missing settings shows exactly what the launcher dropped.)
 
-## See it work
+Check once on your system with `BBLITE_VERBOSE=1`: every rank prints its
+settings at startup, and a misconfigured rank shows what the launcher
+dropped.
 
-Any checkpointing code works; the repo ships one for the demo:
+## 3. See it do its thing
+
+The repo ships a toy checkpointing program, or use your own:
 
 ```bash
 mkdir -p /tmp/store /dev/shm/stage
@@ -54,15 +48,15 @@ export BBLITE=1 BBLITE_STORE=/tmp/store BBLITE_STAGING_DIR=/dev/shm/stage \
 LD_PRELOAD=$PWD/libbblite.so ./writer loop /tmp/store/jb_run 64 6 500
 ```
 
-Six 64 MiB checkpoints, 500 ms apart. With `BBLITE_VERBOSE=1` you watch
-each one land in the buffer, queue up, copy out, and free its space —
-while `iostat` shows the store receiving a steady stream instead of six
-sudden bursts.
+Six 64 MiB checkpoints, half a second apart. With `BBLITE_VERBOSE=1`
+you watch each one land in the buffer, queue, copy out, and free its
+space — while `iostat` shows Lustre (here `/tmp/store`) receiving a
+steady stream instead of six bursts.
 
-## Check the numbers afterwards
+## 4. Look at the numbers afterwards
 
 ```bash
-export BBLITE_STATS=/tmp/store/bblite-stats   # one JSON per process at exit
+export BBLITE_STATS=/tmp/store/bblite-stats    # one JSON per process at exit
 ```
 
 ```json
@@ -73,12 +67,28 @@ export BBLITE_STATS=/tmp/store/bblite-stats   # one JSON per process at exit
  "snapshots_evicted": 0, "capacity_passthroughs": 0}
 ```
 
-`watermark_waits` > 0 means you ran at the edge of your sizing;
-`perm_failed` > 0 means a real storage loss you must look at (the run
-exits **70** — see [Failure model](failure-model.md)).
+The full key list is on the [numbers
+page](measurement.md#the-stats-file-every-decision-countable). The two
+to glance at first: `perm_failed` > 0 means real data loss (the run
+already exited **70**), and `watermark_waits` /
+`capacity_passthroughs` > 0 mean your buffer was too small for your
+rhythm — nothing broke, you just lost some of the speedup.
+
+## What size buffer do I need?
+
+Roughly: **what you write between checkpoints, plus room to breathe.**
+
+```
+buffer size  ≥  1.5 × checkpoint bytes per node
+copy threads × copy speed × checkpoint interval  ≥  checkpoint bytes
+```
+
+If the second line fails, your buffer stays full and checkpoints start
+going direct to Lustre — slow again, but safe. Set `BBLITE_PROBE=1` once
+and bblite measures your filesystem's real copy speed and sizes the
+threads itself. Details: [numbers & sizing](measurement.md).
 
 ## Next
 
-- What exactly is guaranteed to whom → [Semantics](semantics.md)
-- Turn on the MPI safety points (`BBLITE_MPI_SYNC=1`) → [MPI at HPC](hpc.md)
-- Size your buffer properly → [Measurement](measurement.md)
+- What exactly is guaranteed to whom → [when your data is safe](semantics.md)
+- Turn the MPI barrier into a real safety point → `BBLITE_MPI_SYNC=1`, see [MPI & batch jobs](hpc.md)
