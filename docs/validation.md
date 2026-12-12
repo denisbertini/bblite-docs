@@ -21,22 +21,36 @@ process) · store-probe mechanics.
 
 | gate | what it proves |
 |---|---|
-| `mpigate` | every rank checkpoints via **plain POSIX** *and* via **ROMIO MPI-IO**; after ONE `MPI_Barrier`, every rank byte-exact-verifies every rank's files from the store |
+| `mpigate` | every rank checkpoints via **plain POSIX** *and* via **MPI-IO**; after ONE `MPI_Barrier`, every rank byte-exact-verifies every rank's files from the store |
 | `sharedgate` | N ranks write disjoint 4 MiB ranges of **one shared file**; barrier-commit; full byte-exact verify — same-node |
 | `sharedgate` in log mode | the same shared-file assertion through **per-writer sparse parts + extent-overlay merge** |
 
+Every gate additionally carries a **staged-traffic proof**: the run's
+`BBLITE_STATS` must show `files_staged > 0`. Byte-exact output alone
+proves nothing about the path the bytes took — an engine silently
+*bypassing* staging writes perfect files too. (This proof immediately
+earned its keep: it exposed a log-mode counter hole, and the runner now
+prints each gate binary's `libmpi` linkage after a stale gate linked
+against the wrong MPI silently tested the wrong engine.)
+
 ### CI matrix
 
-`gcc` + `clang`, Ubuntu runners, vanilla MPICH, np=3; discovery guards
-(a suite matching zero tests fails the job); failure logs published as
-issues so debugging never requires Actions permissions.
+`gcc` + `clang` (smoke + MPI gates on vanilla **MPICH/ROMIO**) plus a
+dedicated job repeating the full MPI gate set under **Open MPI / OMPIO**
+— the only MPI-IO in Open MPI ≥ 5, i.e. the ROMIO-free future is gated,
+not assumed. np=3 on 2-core runners; discovery guards (a suite matching
+zero tests fails the job); failure logs published as issues so debugging
+never requires Actions permissions. Locally the matrix has also run on
+Intel MPI (ROMIO lineage) and Open MPI 5.0.11 with OMPIO MCA variants
+(aggregator count, cycle buffer, overwrite amode).
 
 ## What is proven where — the honest map
 
 | claim | status |
 |---|---|
 | single-process POSIX/stdio staging semantics | **gated** (smoke) |
-| per-rank files with MPI-IO + ROMIO, barrier visibility | **gated** (mpigate: Intel MPI local, MPICH CI) |
+| per-rank files with MPI-IO + ROMIO, barrier visibility | **gated** (mpigate: Intel MPI local, MPICH/ROMIO CI) |
+| per-rank files with MPI-IO under **OMPIO** (Open MPI ≥ 5, no ROMIO) | **gated** (mpigate + sharedgate ± log mode: Open MPI 5.0.11 local incl. MCA variants, Open MPI CI job) |
 | shared file, same node | **gated** (sharedgate ± log mode) |
 | shared file, multi-node | **open** — v2 cluster item; log mode is single-node complete by design and says so everywhere |
 | ROMIO hint matrix (aggregation on/off, sieving, direct driver), HDF5 drivers, pnetCDF, ADIOS2 BP5 | **open** — v1 exit gate, needs the production MPI/filesystem |
