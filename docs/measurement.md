@@ -36,12 +36,15 @@ else follows:
   GiB/s/lane, that is ~5 GiB of headroom per 300 s interval at full
   width;
 - the **watermark** is the visible degradation edge: at the edge, new
-  checkpoint opens wait (bounded, counted in `watermark_waits`) — never
-  ENOSPC, never silent loss;
-- past the envelope (store slower than the model), waits grow until
-  writers stall — which is exactly what a page cache does invisibly,
-  except bblite reports it, bounds it, and smooths the store-side load
-  (the smoothing is the product; the money experiment measures its size).
+  checkpoint opens wait (bounded, counted in `watermark_waits`); if
+  pressure persists, new checkpoints are written straight to the store
+  (counted in `capacity_passthroughs`) — never ENOSPC, never OOM,
+  never silent loss;
+- past the envelope (store slower than the model), the buffer stays
+  full and checkpoints keep bypassing it: the job runs at the
+  no-bblite baseline — the speedup disappears, the data does not. That
+  is the signal to add lanes (if the probe says width still helps),
+  enlarge the buffer, or checkpoint less often.
 
 ## Probe: measure, do not tune
 
@@ -67,7 +70,7 @@ bbstage's `bbstage-docs` uses for its engine parameters.
  "bytes_published": 402653184, "drain_failures": 0, "perm_failed": 0,
  "watermark_waits": 0, "commit_barriers": 1, "fetches": 1,
  "bytes_fetched": 402653184, "fetch_hits": 5, "fetch_fallbacks": 0,
- "snapshots_evicted": 0}
+ "snapshots_evicted": 0, "capacity_passthroughs": 0}
 ```
 
 `bytes_published` counts full-image publishes (a re-publish counts its
@@ -83,5 +86,6 @@ bblite), the instrument is `bench/jitter.sh` + these stats.
 |---|---|---|
 | `watermark_waits` ≈ 0 across the run | envelope has headroom | none |
 | watermark waits grow late in the run | drain < write rate over the interval | more lanes (if the probe says width still scales) or longer interval |
+| `capacity_passthroughs` > 0 | buffer stayed full: some checkpoints bypassed it and went direct to the store | bigger or faster buffer tier, more lanes, longer interval — a slow run is the intended failure, not a broken one |
 | `drain_failures` > 0 but `perm_failed` = 0 | transient store events, self-healed | note the timestamps vs co-tenant load |
 | `files_published` ≫ `files_staged` | re-publish churn (growing/append patterns) | rotate slots instead of appending |

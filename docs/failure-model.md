@@ -46,7 +46,8 @@ publish its checkpoints must not exit 0.
 ## What "perm_failed" costs you
 
 Nothing silently: the counters in `BBLITE_STATS` carry `perm_failed`,
-`drain_failures` (attempts), `watermark_waits`, `commit_barriers`, and on
+`drain_failures` (attempts), `watermark_waits`, `capacity_passthroughs`
+(checkpoints that skipped a full buffer), `commit_barriers`, and on
 the read side `fetches` / `fetch_fallbacks` / `snapshots_evicted` —
 failure state is visible to post-run tooling, not just to whoever
 scrolls stderr.
@@ -64,11 +65,18 @@ tier and watermark-zero fallback).
 
 ## Residual risks (honest list)
 
-- **Staging tier exhaustion** is handled by waiting (bounded), not by
-  failing — but if open files pin the tier above the watermark with no
-  drain pending, bblite lets growth proceed *with a warning* rather than
-  deadlock an application; an application that needs hard admission
-  control should size the tier per the [envelope](measurement.md).
+- **Staging tier pressure** cannot crash or OOM your job. A new
+  checkpoint waits briefly for the background copy to catch up; if the
+  buffer stays full, that checkpoint skips the buffer and is written
+  directly to the shared filesystem (slower, correct, counted as
+  `capacity_passthroughs`). The old behavior — "wait, then let the
+  buffer grow anyway" — was withdrawn: on a RAM buffer that path ends
+  in ENOSPC mid-write or an OOM kill, which is how RAM-only burst
+  buffers die. What remains genuinely risky: a file **already open**
+  that grows past the tier hits ENOSPC; the error goes to your code
+  unchanged (bblite cannot swallow it without losing the bytes already
+  staged) plus one loud warning naming the fixes. On a RAM buffer,
+  `BBLITE_STAGE_MAX_BYTES` makes the safe path trigger first.
 - The **1 h cap** on the exit barrier converts a hung store into a loud
   timeout warning + failure path, not an eternal hang.
 - `mmap`/`splice`/`sendfile` to a staged file's **final path** before the

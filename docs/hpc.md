@@ -1,7 +1,7 @@
 # MPI at HPC
 
 bblite was built for the batch world: `mpirun`/`srun`, containers,
-shared staging on `/dev/shm`, MPI-IO everywhere. This page is how it
+node-local staging folders, MPI-IO everywhere. This page is how it
 behaves there.
 
 ## Environment propagation
@@ -109,8 +109,10 @@ gate-tested at np=2/4; multi-node shared files are the open roadmap item
 
 ## Containers
 
-Everything is unprivileged: `LD_PRELOAD`, tmpfs, renames, `fsync` on
-your own files. No host mounts needed for the staging tier (`/dev/shm`
-is already in the container); the store mount is whatever the job
+Everything is unprivileged: `LD_PRELOAD`, renames, `fsync` on
+your own files. No host mounts needed: the staging tier is any folder the
+container can write (`/dev/shm` is already inside every container; a disk
+tier just needs a writable path like `/tmp`), and the store mount is
+whatever the job
 already had. This is the operating premise: run the checkpoint path with
 no capability above an ordinary user.

@@ -7,9 +7,10 @@ daemons to configure. All values read once at process start.
 |---|---|---|
 | `BBLITE` | `0` | Master switch. `0`/unset = 100 % passthrough. |
 | `BBLITE_STORE` | — | Absolute store prefix. Only files under it can be staged. |
-| `BBLITE_STAGING_DIR` | — | Node-local staging root (tmpfs recommended). Layout mirrors the store-relative tree. |
+| `BBLITE_STAGING_DIR` | — | The buffer folder, on the compute node's **own** storage — not the network. Use the node's local disk (often `/tmp`; check with `df`). `/dev/shm` (RAM) works and is faster, but RAM counts against your job's memory limit — see `BBLITE_STAGE_MAX_BYTES`. Contents mirror the store's directory tree. |
 | `BBLITE_PATTERN` | — | Space-separated globs matched against the file **basename**. Declares what is a checkpoint. |
-| `BBLITE_WATERMARK_PCT` | `80` | Staging-filesystem usage (%) at which *new checkpoint opens* wait for the drain (bounded ~30 s, then proceed with a warning — never deadlocks). |
+| `BBLITE_WATERMARK_PCT` | `80` | How full the buffer may get (%) before a *new* checkpoint briefly waits for the background copy to catch up (at most ~30 s). "Full" is the worst of three readings: buffer-disk usage, your job's memory limit (when the buffer is RAM), and the budget below. If pressure doesn't let up, new checkpoints skip the buffer and are written **straight to the store** — the plain slow path, counted in the stats. bblite never OOM-kills your job. |
+| `BBLITE_STAGE_MAX_BYTES` | `0` | A hard size budget for the buffer, in bytes. When set, this number alone decides fullness. `0` (default) = bblite decides: buffer-disk usage, plus the job's memory limit when the buffer sits in RAM. |
 | `BBLITE_DRAIN_LANES` | `4` | Background drain threads. Per-lane throughput is store-per-stream-bound (~0.4 GiB/s measured on the reference system, see [Measurement](measurement.md)); width is how you scale. |
 | `BBLITE_MPI_SYNC` | `0` | Interpose `MPI_Barrier` / `MPI_File_close` / `MPI_Finalize` as commit points ([Semantics](semantics.md)). Adds real drain work at every barrier — opt in deliberately. |
 | `BBLITE_LOGMODE` | `0` | Multi-writer shared files via per-writer sparse parts + merge at commit. Single-node complete; multi-node pending. |
@@ -31,6 +32,13 @@ drain_capacity · Δt ≥ C  (lane count × per-lane currency ≥ demand)
 
 With `BBLITE_PROBE=1` the lane count stops being a guess; the envelope
 itself is arithmetic — see [Measurement](measurement.md).
+
+One warning for RAM buffers (`/dev/shm`): the kernel charges every
+buffer byte to *your job's* memory limit, and exceeding it doesn't slow
+the job — the OOM killer deletes it. That is why bblite reads your job's
+actual memory limit and treats it as fullness too, and why an explicit
+`BBLITE_STAGE_MAX_BYTES` is cheap insurance. Nodes with spare NVMe space
+have a safer home for the buffer; that is the recommended tier.
 
 ## The public API (optional)
 

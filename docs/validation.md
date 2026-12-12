@@ -7,7 +7,7 @@ a reason — never skipped silently.*
 
 ## The gate families (run on every push, gcc + clang)
 
-### POSIX semantics smoke — 20 tests (`test/smoke.sh`)
+### POSIX semantics smoke — 21 tests (`test/smoke.sh`)
 
 spill + staging reclaim at exit · stdio path · fsync durability barrier ·
 checkpoint-slot reuse · pattern passthrough · ten-checkpoint cadence
@@ -18,7 +18,8 @@ re-publish · sparse grow · **rename chains a→b→c** · unlink-no-resurrect
 process) · **fetch snapshots** (exact bytes, one fetch per generation,
 invalidation, no resurrection of deleted files) · **fetch fallback doctrine**
 (broken cache never fails a read) · **watermark priority** (snapshots yield
-to undrained writes).
+to undrained writes) · **capacity passthrough** (a full buffer makes runs
+slower, never crashed — pressure can't become an OOM kill).
 
 ### MPI gates (`test/run_mpi.sh`, np=2 and np=4)
 

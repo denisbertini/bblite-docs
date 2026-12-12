@@ -4,16 +4,17 @@
 and the parallel filesystem — from checkpoint jitter.** One
 `LD_PRELOAD`, zero root, zero daemons, zero application changes.
 
-Your simulation checkpoints; bblite absorbs each file into a node-local
-tier (RAM tmpfs) at memory speed, drains it to the shared store
-asynchronously on lanes it paces and measures, and defines *exactly* when
+Your simulation checkpoints; bblite absorbs each file into a fast folder
+on the compute node's own hardware (local disk, or RAM with a budget),
+drains it to the shared store asynchronously on lanes it paces and
+measures, and defines *exactly* when
 the bytes become visible to whom. Works under any I/O stack: ADIOS2,
 HDF5, MPI-IO/ROMIO, openPMD, raw POSIX.
 
 ```bash
 export BBLITE=1
 export BBLITE_STORE=/lustre/rz/alice/simout
-export BBLITE_STAGING_DIR=/dev/shm/bblite
+export BBLITE_STAGING_DIR=/tmp/bblite    # the node's own disk (or RAM + BBLITE_STAGE_MAX_BYTES)
 export BBLITE_PATTERN='chkpt* checkpoint*'
 LD_PRELOAD=/path/to/libbblite.so mpirun -np 400 ./solver inputs
 ```
@@ -66,7 +67,7 @@ on a production filesystem — the envelope
 numbers on this site come from the companion bbstage campaign and are
 marked as such until re-measured. Shared multi-rank checkpoint files work
 single-node via log mode; multi-node is the next milestone. Published
-checkpoints can be read at RAM speed via [node-local snapshots](semantics.md#read-snapshots-fetching-restarts-into-the-buffer-bblite_fetch1).
+checkpoints can be read at local-buffer speed via [node-local snapshots](semantics.md#read-snapshots-fetching-restarts-into-the-buffer-bblite_fetch1).
 [Validation gates](validation.md) lists exactly what is proven where.
 
 - Repo: <https://github.com/denisbertini/bblite>

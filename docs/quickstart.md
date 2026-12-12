@@ -6,7 +6,7 @@
 git clone https://github.com/denisbertini/bblite
 cd bblite
 make            # libbblite.so — gcc or clang, deps: libc, pthread, libdl
-make test       # POSIX semantics suite (20 tests)
+make test       # POSIX semantics suite (21 tests)
 NP=4 make test-mpi   # MPI gates (needs mpicc/mpirun; skips when absent)
 ```
 
@@ -15,7 +15,7 @@ NP=4 make test-mpi   # MPI gates (needs mpicc/mpirun; skips when absent)
 ```bash
 export BBLITE=1
 export BBLITE_STORE=/lustre/rz/alice/simout      # only files under this are staged
-export BBLITE_STAGING_DIR=/dev/shm/bblite        # node-local tier (tmpfs)
+export BBLITE_STAGING_DIR=/tmp/bblite-buffer     # buffer folder on the node's own disk (RAM works with a budget)
 export BBLITE_PATTERN='chkpt* checkpoint*'       # basename globs = "this is a checkpoint"
 LD_PRELOAD=/abs/path/to/libbblite.so mpirun -np 400 ./solver inputs
 ```
@@ -25,15 +25,18 @@ Three conditions must all hold for a file to be staged: under
 else is byte-for-byte passthrough — library code, config files, shared
 libraries, your home directory.
 
-Make sure the staging tier is big enough for roughly
-`ceil(checkpoint_bytes / drain_rate × Δt)` of in-flight data; the default
-watermark pauses *new* checkpoint opens (never writes) at 80 % usage of
-the staging filesystem.
+Make sure the buffer can hold roughly
+`ceil(checkpoint_bytes / drain_rate × Δt)` of in-flight data. If it
+fills up, nothing breaks and nothing hangs: new checkpoints wait briefly
+for the background copy, and if the pressure persists they are written
+straight to the shared filesystem — slower, correct, visible in the
+stats. On a RAM buffer, also set `BBLITE_STAGE_MAX_BYTES`: RAM bytes
+are charged to your job's memory limit.
 
 ### Slurm
 
 ```bash
-#SBATCH --export=ALL,BBLITE=1,BBLITE_STORE=/pfs/simout,BBLITE_STAGING_DIR=/dev/shm/bblite,BBLITE_PATTERN='chkpt*'
+#SBATCH --export=ALL,BBLITE=1,BBLITE_STORE=/pfs/simout,BBLITE_STAGING_DIR=/tmp/bblite-buffer,BBLITE_PATTERN='chkpt*'
 srun --multi-prog ...   # or wrap: prl ./solver
 ```
 (`srun` propagates the environment by default; verify with
@@ -51,8 +54,8 @@ LD_PRELOAD=$PWD/libbblite.so ./writer loop /tmp/store/jb_run 64 6 500
 ```
 
 Six 64 MiB checkpoints, 500 ms apart. With `BBLITE_VERBOSE=1` you watch
-each one staged at RAM speed, queued, drained, freed — while `iostat`
-sees the store absorb a steady stream instead of six bursts.
+each one staged at local-disk speed, queued, drained, freed — while
+`iostat` sees the store absorb a steady stream instead of six bursts.
 
 ## Check the numbers afterwards
 
@@ -65,7 +68,7 @@ export BBLITE_STATS=/tmp/store/bblite-stats   # per-rank JSON at exit
  "bytes_published": 402653184, "drain_failures": 0, "perm_failed": 0,
  "watermark_waits": 0, "commit_barriers": 1, "fetches": 1,
  "bytes_fetched": 402653184, "fetch_hits": 5, "fetch_fallbacks": 0,
- "snapshots_evicted": 0}
+ "snapshots_evicted": 0, "capacity_passthroughs": 0}
 ```
 
 `watermark_waits` > 0 means you ran at the envelope edge; `perm_failed`

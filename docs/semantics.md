@@ -80,7 +80,8 @@ claim is proven where.
 The same copy machinery, run in reverse: the first process on a node to
 open a fetch-pattern file for reading copies it from the store into the
 staging tier once (O_EXCL election, `tmp → fdatasync → atomic rename`),
-and **every rank on that node reads the local copy** at RAM speed. The
+and **every rank on that node reads the local copy** at local-buffer
+speed. The
 app's fd *is* the snapshot fd — reads, `fstat`, `dup` are native, there
 is no per-read routing to get wrong.
 
