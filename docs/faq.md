@@ -63,11 +63,17 @@ machinery for the app-visible file view; parts give read-your-writes for
 free.
 
 **Why exit code 70 when the store is dead?**
-Because the alternative — exiting 0 with un-published checkpoints — lets
-a workflow schedule a "restart" from stale data. 70 makes the loss
-everywhere visible: schedulers, `set -e`, you. Runs that prefer to keep
-computing on older restart points can use `bblite_commit_all()` and
-decide themselves.
+The exit number is the only failure signal that survives your scrolling
+screens — schedulers, workflow engines and `set -e` scripts see nothing
+else. Exit 0 with un-published checkpoints would be a lie with a long
+tail: Slurm fires the dependent restart jobs, the workflow advances,
+and the restart runs for hours on stale or missing data before noticing.
+70 is the traditional "unrecoverable infrastructure failure" code
+(`EX_SOFTWARE`, from the BSD `sysexits.h` convention), and no solver
+uses it for its own errors — so a job that dies with 70 was stopped by
+its I/O layer, visibly and at every downstream link. Runs that prefer
+to keep computing on older restart points can use `bblite_commit_all()`
+and decide themselves.
 
 **Why `LD_PRELOAD` instead of an HDF5 VOL / ADIOS engine / MPI profiling library?**
 All three are real, narrower options — and narrower is worse for a

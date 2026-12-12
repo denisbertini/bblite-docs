@@ -27,9 +27,32 @@ drain fails         exponential backoff            PERMANENT + LOUD:
 | process exit | the job **exits 70** with `FATAL: exiting with checkpoints NOT published — restart from the PREVIOUS checkpoint, NOT from these files` |
 | `bblite_commit_all()` | returns `-1` and lets you decide |
 
-Exit code **70** (EX_SOFTWARE) is the point: batch schedulers, workflow
-engines and your own `set -e` scripts all see it. A run that cannot
-publish its checkpoints must not exit 0.
+### Why exactly exit code 70
+
+When a program ends, the one number it hands back is all that survives:
+screen output scrolls away, batch scripts, Slurm and your workflow
+engine only see **0 = finished honestly, non-zero = something went
+wrong**. So the choice of number is the entire failure signal.
+
+- **70 is the traditional "the software hit an unrecoverable internal
+  failure" code** (named `EX_SOFTWARE` in the BSD `sysexits.h`
+  convention, which reserves 64–78 for structured failure kinds). Any
+  non-zero code would stop a script; 70 additionally labels the *kind*
+  of failure: infrastructure, not physics.
+- **It is a code no solver uses for its own errors.** A job that dies
+  with 70 was stopped by its I/O layer — you know who to blame without
+  reading a line of logs.
+- **Exit 0 here would be a lie with a long tail.** Slurm would mark the
+  job COMPLETED and fire every dependent restart job; a `set -e`
+  workflow would advance to its next stage; the restart would proceed
+  from a checkpoint that is stale or absent — and discover it hours
+  into the next run. 70 breaks that chain at every link automatically.
+
+A run that cannot publish its checkpoints must not exit 0. The printed
+line ("restart from the PREVIOUS checkpoint") plus the code is what
+turns a lost checkpoint from a silent corruption into a loud,
+machine-visible stop — the one failure mode a checkpointing system is
+not allowed to hide.
 
 ## Failure scenarios, end to end
 
