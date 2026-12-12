@@ -1,69 +1,69 @@
-# Measurement
+# Numbers, and how to get yours
 
-bblite's numbers discipline, inherited from the companion
-[bbstage](https://denisbertini.github.io/bbstage-docs/) campaign: every
-rate on this page is *measured somewhere*, the system where it was
-measured is named, and nothing from another site is presented as yours.
+bblite's rule about numbers: **every speed on this page was measured
+somewhere, the machine where it was measured is named, and nobody
+presents another site's numbers as yours.**
 
-!!! warning "Reference values, not site values"
-    The currency numbers below come from the bbstage campaign on a 2026
-    Lustre deployment (8 nodes, 64 ranks, 5 GiB checkpoints). They are
-    the **shape** to expect. `BBLITE_PROBE=1` measures *your* store in
-    miniature; the money experiment (see the repo roadmap) re-establishes
-    everything per site.
+!!! warning "Reference values, not your values"
+    The speeds below were measured during the companion
+    [bbstage](https://denisbertini.github.io/bbstage-docs/) campaign on a
+    2026 Lustre system (8 nodes, 64 ranks, 5 GiB checkpoints). Treat them
+    as the *shape* to expect on a modern Lustre. `BBLITE_PROBE=1`
+    measures **your** filesystem in a few seconds; the real speedup
+    experiment (repo roadmap) re-establishes everything per site.
 
-## The four constants that decide the design
+## Four measured facts that shaped the design
 
-| quantity | value (reference system) | why it matters |
+| fact (reference system) | value | why it matters |
 |---|---|---|
-| Page-cache / tmpfs absorption | ~20+ GiB/s | what "absorb at RAM speed" buys; the staging tier must not become the bottleneck |
-| Per-stream buffered drain | ~0.43 GiB/s, invariant to offered load | a client-path/OST limit, not congestion ⇒ **lanes, not depth**: width is the only way past it |
-| Buffered vs `dd oflag=direct` qd=1 | ~25× | the classic sizing mistake: O_DIRECT qd=1 measures a *floor*, not the currency your engine gets; size envelopes with buffered numbers |
-| NVMe SLC cache cliff | 1.4–2.1 GiB/s burst → ~0.35 GiB/s sustained after a few GiB (DRAM-less client NVMe) | why the RAM tier is primary and NVMe overflow is gated on admission control — a second checkpoint landing on the cliff makes things *worse* than Lustre alone |
+| saving into RAM (kernel cache / tmpfs) | ~20+ GiB/s | the local buffer must never be the bottleneck — RAM clears that easily |
+| one plain copy stream to Lustre | ~0.43 GiB/s, **regardless of how hard you push** | this is a per-client/per-server limit, not congestion — so you go *wider* (more parallel copies), never *deeper* |
+| normal buffered write vs `dd oflag=direct` | ~25× difference | a classic sizing trap: a direct-I/O single-stream test measures a *floor*, not the speed your application actually gets. Size your buffer with buffered numbers |
+| an NVMe's cache runs out | 1.4–2.1 GiB/s briefly → ~0.35 GiB/s afterwards (cheap client NVMe, after a few GiB) | why a RAM buffer is the fast option and an NVMe buffer must be paced: a checkpoint landing in the slow zone is *worse* than going straight to Lustre |
 
-## The envelope
+## How big does the buffer need to be?
 
 ```
-drain_capacity × Δt  ≥  C          (ship what you write, between commits)
-S ≥ (1 + h) · C                    (tier headroom h for drain jitter)
-drain_capacity ≈ lanes × per_lane_rate   (until the store says stop)
+copy_capacity × Δt  ≥  C        ship everything you write, between checkpoints
+S ≥ (1 + h) · C                 buffer size with headroom h for copy pauses
+copy_capacity ≈ threads × per_stream_speed    (until the filesystem says stop)
 ```
 
-`Δt` is your checkpoint interval; `C` your checkpoint size. Everything
-else follows:
+`Δt` = your checkpoint interval, `C` = checkpoint size per node. Then:
 
-- `C / lanes` per lane per `Δt` — with 4 lanes at the reference 0.43
-  GiB/s/lane, that is ~5 GiB of headroom per 300 s interval at full
-  width;
-- the **watermark** is the visible degradation edge: at the edge, new
-  checkpoint opens wait (bounded, counted in `watermark_waits`); if
-  pressure persists, new checkpoints are written straight to the store
-  (counted in `capacity_passthroughs`) — never ENOSPC, never OOM,
-  never silent loss;
-- past the envelope (store slower than the model), the buffer stays
-  full and checkpoints keep bypassing it: the job runs at the
-  no-bblite baseline — the speedup disappears, the data does not. That
-  is the signal to add lanes (if the probe says width still helps),
-  enlarge the buffer, or checkpoint less often.
+- per stream per interval you ship `C / threads` — with 4 streams at the
+  reference 0.43 GiB/s that is about 5 GiB per 300 s interval;
+- the **watermark** is where degradation becomes visible: at the limit a
+  new checkpoint briefly waits for the background copy (counted in
+  `watermark_waits`); if the buffer stays full, new checkpoints go
+  straight to the shared filesystem (counted in
+  `capacity_passthroughs`) — never a failed write, never an OOM, never
+  silent loss;
+- beyond that limit (filesystem slower than the model): the buffer stays
+  full and checkpoints keep bypassing it. Your job runs at the
+  no-bblite speed — the speedup disappears, the data does not. That is
+  your signal: more streams (if the probe says width still helps), a
+  bigger buffer, or checkpoint less often.
 
-## Probe: measure, do not tune
+## The probe: measure instead of guessing
 
-`BBLITE_PROBE=1` runs once per node (local rank 0) at init:
+`BBLITE_PROBE=1` measures once per node at startup:
 
 ```
 bblite[12345]: probe: 1-stream 412 MiB/s, 4-stream 1580 MiB/s (x3.8
                scaling) -> drain lanes=4
 ```
 
-One fsync-terminated buffered stream, then four concurrent: the ratio is
-the scaling factor the store actually gives; the pool grows to match.
-Probe files are hidden dot-files on the store, unlinked after use. This
-replaces the tuning constant with a measurement — the same discipline
-bbstage's `bbstage-docs` uses for its engine parameters.
+It writes one stream to your store (each file finished with a real
+`fsync`), then four at once. The ratio tells you how much your
+filesystem actually gains from parallelism, and bblite sizes its copy
+threads to match. The probe files are hidden temp files, deleted after.
+This replaces a guessed tuning constant with a measurement — the same
+discipline the bbstage pages use.
 
-## Stats: every decision, countable
+## The stats file: every decision, countable
 
-`BBLITE_STATS=/prefix` → `/prefix.<pid>.json` at exit:
+`BBLITE_STATS=/prefix` writes `/prefix.<pid>.json` per process at exit:
 
 ```json
 {"pid": 12345, "enabled": 1, "files_staged": 6, "files_published": 6,
@@ -73,19 +73,19 @@ bbstage's `bbstage-docs` uses for its engine parameters.
  "snapshots_evicted": 0, "capacity_passthroughs": 0}
 ```
 
-`bytes_published` counts full-image publishes (a re-publish counts its
-full size) — it is store *traffic*, not checkpoint *volume*; the
-difference tells you how much churn a shrinking/append-heavy pattern
-costs. For the money experiment (per-checkpoint app-time
-distributions under injected contention, arms direct / page-cache /
-bblite), the instrument is `bench/jitter.sh` + these stats.
+`bytes_published` counts everything sent to the store (re-writing a slot
+counts in full) — it is store *traffic*, not checkpoint *volume*; the
+difference tells you what an append-heavy pattern costs you. The real
+speedup experiment — checkpoint time distributions with vs without
+bblite under injected filesystem contention — runs with
+`bench/jitter.sh` plus exactly these counters.
 
-## Reading a run's health at a glance
+## Your run's health at a glance
 
-| symptom | reading | action |
+| what you see | what it means | what to do |
 |---|---|---|
-| `watermark_waits` ≈ 0 across the run | envelope has headroom | none |
-| watermark waits grow late in the run | drain < write rate over the interval | more lanes (if the probe says width still scales) or longer interval |
-| `capacity_passthroughs` > 0 | buffer stayed full: some checkpoints bypassed it and went direct to the store | bigger or faster buffer tier, more lanes, longer interval — a slow run is the intended failure, not a broken one |
-| `drain_failures` > 0 but `perm_failed` = 0 | transient store events, self-healed | note the timestamps vs co-tenant load |
-| `files_published` ≫ `files_staged` | re-publish churn (growing/append patterns) | rotate slots instead of appending |
+| `watermark_waits` ≈ 0 all run | the sizing has headroom | nothing |
+| watermark waits growing late in the run | the copy can't keep up over one interval | more streams (if the probe agrees), or a longer checkpoint interval |
+| `capacity_passthroughs` > 0 | buffer stayed full; some checkpoints went straight to the store | bigger or faster buffer, more streams, longer interval — a *slow* run is the designed outcome here, not a broken one |
+| `drain_failures` > 0 but `perm_failed` = 0 | the filesystem had blips; retries healed them | compare timestamps with cluster load |
+| `files_published` ≫ `files_staged` | lots of re-writing of the same file | rotate checkpoint slots instead of overwriting one |

@@ -5,33 +5,33 @@
 ```bash
 git clone https://github.com/denisbertini/bblite
 cd bblite
-make            # libbblite.so — gcc or clang, deps: libc, pthread, libdl
-make test       # POSIX semantics suite (21 tests)
-NP=4 make test-mpi   # MPI gates (needs mpicc/mpirun; skips when absent)
+make            # libbblite.so — gcc or clang, needs only libc/pthread/libdl
+make test       # correctness suite (21 tests)
+NP=4 make test-mpi   # MPI tests (needs mpicc/mpirun; skips itself if absent)
 ```
 
 ## Wrap an application
 
 ```bash
 export BBLITE=1
-export BBLITE_STORE=/lustre/rz/alice/simout      # only files under this are staged
+export BBLITE_STORE=/lustre/rz/alice/simout      # only files under this folder are handled
 export BBLITE_STAGING_DIR=/tmp/bblite-buffer     # buffer folder on the node's own disk (RAM works with a budget)
-export BBLITE_PATTERN='chkpt* checkpoint*'       # basename globs = "this is a checkpoint"
+export BBLITE_PATTERN='chkpt* checkpoint*'       # filename patterns = "these are checkpoints"
 LD_PRELOAD=/abs/path/to/libbblite.so mpirun -np 400 ./solver inputs
 ```
 
-Three conditions must all hold for a file to be staged: under
-`BBLITE_STORE`, basename matching `BBLITE_PATTERN`, `BBLITE=1`. Anything
-else is byte-for-byte passthrough — library code, config files, shared
-libraries, your home directory.
+Three conditions must all hold for a file to be buffered: it lives under
+`BBLITE_STORE`, its filename matches `BBLITE_PATTERN`, and `BBLITE=1`.
+Everything else — library code, config files, your home directory — is
+untouched, byte for byte.
 
-Make sure the buffer can hold roughly
-`ceil(checkpoint_bytes / drain_rate × Δt)` of in-flight data. If it
-fills up, nothing breaks and nothing hangs: new checkpoints wait briefly
-for the background copy, and if the pressure persists they are written
-straight to the shared filesystem — slower, correct, visible in the
-stats. On a RAM buffer, also set `BBLITE_STAGE_MAX_BYTES`: RAM bytes
-are charged to your job's memory limit.
+The buffer should hold roughly
+`checkpoint_bytes / copy_speed × time_between_checkpoints` of in-flight
+data. If it fills up anyway: nothing breaks and nothing hangs — new
+checkpoints wait briefly, then get written straight to the shared
+filesystem (slower, correct, visible in the stats). On a RAM buffer also
+set `BBLITE_STAGE_MAX_BYTES`: RAM bytes count against your job's memory
+limit.
 
 ### Slurm
 
@@ -39,8 +39,9 @@ are charged to your job's memory limit.
 #SBATCH --export=ALL,BBLITE=1,BBLITE_STORE=/pfs/simout,BBLITE_STAGING_DIR=/tmp/bblite-buffer,BBLITE_PATTERN='chkpt*'
 srun --multi-prog ...   # or wrap: prl ./solver
 ```
-(`srun` propagates the environment by default; verify with
-`BBLITE_VERBOSE=1` — each rank prints its config at startup.)
+(`srun` passes the environment through by default; check with
+`BBLITE_VERBOSE=1` — every rank prints its settings at startup, and a
+rank with missing settings shows exactly what the launcher dropped.)
 
 ## See it work
 
@@ -54,13 +55,14 @@ LD_PRELOAD=$PWD/libbblite.so ./writer loop /tmp/store/jb_run 64 6 500
 ```
 
 Six 64 MiB checkpoints, 500 ms apart. With `BBLITE_VERBOSE=1` you watch
-each one staged at local-disk speed, queued, drained, freed — while
-`iostat` sees the store absorb a steady stream instead of six bursts.
+each one land in the buffer, queue up, copy out, and free its space —
+while `iostat` shows the store receiving a steady stream instead of six
+sudden bursts.
 
 ## Check the numbers afterwards
 
 ```bash
-export BBLITE_STATS=/tmp/store/bblite-stats   # per-rank JSON at exit
+export BBLITE_STATS=/tmp/store/bblite-stats   # one JSON per process at exit
 ```
 
 ```json
@@ -71,12 +73,12 @@ export BBLITE_STATS=/tmp/store/bblite-stats   # per-rank JSON at exit
  "snapshots_evicted": 0, "capacity_passthroughs": 0}
 ```
 
-`watermark_waits` > 0 means you ran at the envelope edge; `perm_failed`
-> 0 means a store problem you must see (the run exits **70** — see
-[Failure model](failure-model.md)).
+`watermark_waits` > 0 means you ran at the edge of your sizing;
+`perm_failed` > 0 means a real storage loss you must look at (the run
+exits **70** — see [Failure model](failure-model.md)).
 
 ## Next
 
-- Decide your visibility contract → [Semantics](semantics.md)
-- Turn on MPI commit points (`BBLITE_MPI_SYNC=1`) → [MPI at HPC](hpc.md)
-- Size the envelope properly → [Measurement](measurement.md)
+- What exactly is guaranteed to whom → [Semantics](semantics.md)
+- Turn on the MPI safety points (`BBLITE_MPI_SYNC=1`) → [MPI at HPC](hpc.md)
+- Size your buffer properly → [Measurement](measurement.md)
